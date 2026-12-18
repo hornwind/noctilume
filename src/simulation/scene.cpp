@@ -133,7 +133,7 @@ void Scene::reframe(float aspect, float response) {
     zoom = std::lerp(zoom,target,response);
 }
 
-void Scene::advance(double seconds, float aspect, double fireworkTime) {
+void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
     if (!comets.front().count) {
         const float phase = DirectX::XM_2PI*unit(seed+711);
         // Rotate the starting palette as a group, with independent jitter per trail.
@@ -194,7 +194,9 @@ void Scene::advance(double seconds, float aspect, double fireworkTime) {
         }
         replaceEscaped();
         reframe(aspect,.016f);
-        for (auto& c : comets) detectTurn(c,aspect,fireworkTime);
+        if (fireworks.enabled && ticks >= turnStartTick + 30) {
+            for (auto& c : comets) detectTurn(c,aspect,fireworks.seconds);
+        }
         ++ticks;
     }
 }
@@ -295,13 +297,34 @@ void curtain(Frame& f, double t, float aspect, float strength, double colorTime,
 }
 }
 
-Scene::Scene(uint32_t initialSeed) : seed(initialSeed),
-    next{3. + 14.*unit(seed+323), mix(seed)} {
+void Effect::update(double dt, double paletteDelta, float smoothing) {
+    const float target = std::exp2(exposure * .25f);
+    if (restart) {
+        seconds = colorTime = 0.;
+        gain = target;
+        restart = false;
+        return;
+    }
+    seconds += dt * std::exp2(speed * .25);
+    colorTime += paletteDelta;
+    gain = std::lerp(gain,target,smoothing);
+}
+
+void Scene::restartFireworks() {
+    older = previous = {};
+    next = {3. + 14.*unit(seed+323),mix(seed)};
+    turns = {};
+    turnIndex = scheduledIndex = 0;
+    turnStartTick = ticks;
+    for (auto& c : comets) c.turning = false;
     // A seeded shuffle gives every scheduled style a turn before repeating.
     for (unsigned i = 0; i < fireworkStyles; ++i) {
         order[i] = i;
         std::swap(order[i],order[mix(seed+12000+i)%(i+1)]);
     }
+}
+
+void Scene::restartStars() {
     for (unsigned i = 0; i < starCount; ++i) {
         auto& star = stars[i];
         star.remnant = mix(seed+9000+i);
@@ -310,33 +333,51 @@ Scene::Scene(uint32_t initialSeed) : seed(initialSeed),
         star.born = -star.lifetime*unit(star.key+8);
     }
 }
-void Scene::sample(Frame& f, float aspect, const Effects& effects,
-                   float brightness, double colorTime) {
+
+void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
+                   double dt, double paletteDelta, float smoothing) {
     f.vertices = f.particles = f.nebulae = 0;
-    const double t = effects.fireworks.seconds;
-    advance(effects.comets.seconds,aspect,t);
-    if (effects.comets.enabled) {
-        for (const auto& c : comets) drawComet(f,c,aspect,brightness*effects.comets.gain,colorTime,focus,zoom);
+    auto& bodies = effects.comets;
+    auto& bursts = effects.fireworks;
+    if (bodies.enabled && bodies.restart) {
+        ticks = turnStartTick = generation = 0;
+        for (auto& c : comets) c.count = 0;
+    }
+    // Turn bursts need the fireworks clock before the first comet step.
+    if (bursts.enabled) {
+        if (bursts.restart) restartFireworks();
+        bursts.update(dt,paletteDelta,smoothing);
+    }
+    if (bodies.enabled) {
+        bodies.update(dt,paletteDelta,smoothing);
+        advance(bodies.seconds,aspect,bursts);
+        for (const auto& c : comets)
+            drawComet(f,c,aspect,brightness*bodies.gain,bodies.colorTime,focus,zoom);
     }
     f.trailSamples = f.particles;
-    if (effects.aurora.enabled) {
+
+    auto& skyEffect = effects.aurora;
+    if (skyEffect.enabled) {
+        skyEffect.update(dt,paletteDelta,smoothing);
         const double offset = 180.*unit(seed+324);
-        const double phase = effects.aurora.seconds + offset;
+        const double phase = skyEffect.seconds + offset;
         const float sky = effects.fullAurora ? 1.f : float(.56 + .32*std::sin(.083*phase)
                                                         + .16*std::sin(.147*phase + 1.3));
         for (int layer = 0; layer < 2; ++layer)
-            curtain(f,1.5*effects.aurora.seconds+offset,aspect,brightness*effects.aurora.gain*sky,colorTime,layer);
+            curtain(f,1.5*skyEffect.seconds+offset,aspect,brightness*skyEffect.gain*sky,
+                    skyEffect.colorTime,layer);
     }
 
-    // Keep scheduled events on the same timeline while hidden.
-    while (t >= next.start) {
-        scheduledIndex = (scheduledIndex+1)%fireworkStyles;
-        older = previous;
-        previous = next;
-        next = {previous.start + 12. + 34.*unit(previous.key+100), mix(previous.key+1)};
-    }
-    if (effects.fireworks.enabled) {
-        const float light = brightness*effects.fireworks.gain;
+    if (bursts.enabled) {
+        const double t = bursts.seconds;
+        const double colorTime = bursts.colorTime;
+        const float light = brightness*bursts.gain;
+        while (t >= next.start) {
+            scheduledIndex = (scheduledIndex+1)%fireworkStyles;
+            older = previous;
+            previous = next;
+            next = {previous.start + 12. + 34.*unit(previous.key+100), mix(previous.key+1)};
+        }
         for (const auto& event : turns) {
             const double age = t-event.burst.start;
             if (event.burst.start > 0 && age < 8.)
@@ -350,6 +391,11 @@ void Scene::sample(Frame& f, float aspect, const Effects& effects,
             firework(f,1.5*(t-previous.start),aspect,previous.key,light,colorTime,
                      order[scheduledIndex]);
     }
-    if (effects.stars.enabled) drawStars(f,effects.stars.seconds,aspect,brightness*effects.stars.gain);
+    auto& background = effects.stars;
+    if (background.enabled) {
+        if (background.restart) restartStars();
+        background.update(dt,0.,smoothing);
+        drawStars(f,background.seconds,aspect,brightness*background.gain);
+    }
 }
 }

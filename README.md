@@ -28,7 +28,7 @@ Per-effect brightness ranges from 1/16x to 16x and speed from 1/8x to 8x. Adjust
 | R | Enable all effects and restore default brightness, speeds and palette rate |
 | Escape | Exit |
 
-Plain arrows do not change motion. The default global brightness is about 4.76x linear intensity. At the default palette rate, a transition takes 60 seconds. Reset preserves the scene timeline, and disabled effects continue along their timelines. Settings do not persist between launches.
+Plain arrows do not change motion. The default global brightness is about 4.76x linear intensity. At the default palette rate, a transition takes 60 seconds. Disabling an effect stops its simulation. Enabling it again starts it from the beginning with its saved brightness and speed. Reset keeps active effects running and restarts disabled effects with default settings. With all effects off, the app presents one black frame and waits for input. The `--black` benchmark continues presenting frames. Settings do not persist between launches.
 
 ## Command line
 
@@ -88,3 +88,4 @@ CMake compiles the HLSL shaders with FXC and embeds them in `build\Noctilume.exe
 The CPU samples the scene into fixed arrays. D3D11 draws curves and instanced glows with maximum and screen blending. The render loop targets 30 FPS, waits for frame deadlines and DXGI back pressure, and caps the render surface at 1920 × 1080. Rendering pauses when the window is minimized, the session is locked or the display turns off.
 
 The Release build has compiled successfully with MSVC and Ninja. Power consumption, average luminance and illuminated area remain unmeasured. Device loss currently exits with a diagnostic. Automatic recovery and external configuration are not implemented.
+

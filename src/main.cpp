@@ -38,7 +38,7 @@ void resetControls() {
     state.held = 0;
     for (auto key : {'C','S','A','F'}) {
         auto& effect = *effectFor(key);
-        effect.enabled = true;
+        effect.setEnabled(true);
         effect.exposure = effect.speed = 0;
     }
 }
@@ -98,7 +98,7 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_KEYUP:
         if (state.held == w && state.held) {
             auto& effect = *effectFor(w);
-            if (!state.adjusted) effect.enabled = !effect.enabled;
+            if (!state.adjusted) effect.setEnabled(!effect.enabled);
             state.held = 0;
         }
         return 0;
@@ -158,7 +158,7 @@ void run(HWND hwnd) {
     static scene::Frame frame; // Fixed particle pool exceeds the default thread stack.
     auto last = Clock::now(), deadline = last, report = last;
     unsigned frames = 0;
-    double colorTime = 0;
+    bool idleFramePresented = false;
     float brightness = std::exp2(state.exposure * .25f);
     bool due = true;
     ShowWindow(hwnd,SW_SHOW);
@@ -169,7 +169,9 @@ void run(HWND hwnd) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if (state.paused()) {
+        // Keep --black running as a presentation benchmark even with all effects off.
+        const bool idle = !state.black && !state.effects.anyEnabled();
+        if (state.paused() || (idle && idleFramePresented && !state.resized)) {
             state.resetClock = true;
             MsgWaitForMultipleObjectsEx(0,nullptr,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
             continue;
@@ -195,19 +197,20 @@ void run(HWND hwnd) {
         const auto delta = now-last;
         const double dt = delta < milliseconds(250) ? duration<double>(delta).count() : 0.;
         const float smoothing = float(1. - std::exp(-dt * 8.));
-        for (auto key : {'C','S','A','F'}) {
-            auto& effect = *effectFor(key);
-            effect.seconds += dt * std::exp2(effect.speed * .25);
-            effect.gain = std::lerp(effect.gain, std::exp2(effect.exposure * .25f), smoothing);
-        }
         const double rate = std::exp2(state.colorRate * .5);
-        colorTime += dt * 1.5 * rate;
         const float target = std::exp2(state.exposure * .25f);
         brightness = std::lerp(brightness, target, smoothing);
         last = now;
-        if (!state.black) simulation.sample(frame,float(state.width)/state.height,
-                                            state.effects,brightness,colorTime);
-        renderer.draw(state.black ? nullptr : &frame);
+        if (!state.black && !idle) {
+            simulation.sample(frame,float(state.width)/state.height,state.effects,
+                              brightness,dt,dt*1.5*rate,smoothing);
+        }
+        renderer.draw(state.black || idle ? nullptr : &frame);
+        idleFramePresented = idle;
+        if (idle) {
+            state.resetClock = true;
+            continue;
+        }
         ++frames;
         const double interval = duration<double>(now-report).count();
         if (interval >= 5.) {

@@ -41,15 +41,23 @@ void firework(Frame& frame, double age, float aspect, uint32_t key, float bright
               double colorTime, unsigned styleIndex, const DirectX::XMFLOAT2* origin = nullptr);
 
 struct Effect {
-    bool enabled = true;
+    bool enabled = true, restart = true;
     int exposure = 0, speed = 0;
-    double seconds = 0.;
+    double seconds = 0., colorTime = 0.;
     float gain = 1.f;
+    void setEnabled(bool value) {
+        if (value && !enabled) restart = true;
+        enabled = value;
+    }
+    void update(double dt, double paletteDelta, float smoothing);
 };
 
 struct Effects {
     Effect comets, stars, aurora, fireworks;
     bool fullAurora = false;
+    bool anyEnabled() const {
+        return comets.enabled || stars.enabled || aurora.enabled || fireworks.enabled;
+    }
 };
 
 class Scene {
@@ -61,7 +69,10 @@ class Scene {
     DirectX::XMFLOAT2 focus{};
     float zoom = 1.f;
     void reframe(float aspect, float response);
-    void advance(double seconds, float aspect, double fireworkTime);
+    void advance(double seconds, float aspect, const Effect& fireworks);
+    uint64_t turnStartTick{};
+    void restartFireworks();
+    void restartStars();
     void launch(Comet& body, float angle, float aspect, uint32_t key);
     Burst older{}, previous{}, next{};
     struct Turn { Burst burst; DirectX::XMFLOAT2 center; };
@@ -76,8 +87,8 @@ class Scene {
     std::array<Star, starCount> stars{};
     void drawStars(Frame& frame, double seconds, float aspect, float brightness);
 public:
-    explicit Scene(uint32_t initialSeed);
-    void sample(Frame& frame, float aspect, const Effects& effects,
-                float brightness, double colorTime);
+    explicit Scene(uint32_t initialSeed) : seed(initialSeed) {}
+    void sample(Frame& frame, float aspect, Effects& effects, float brightness,
+                double dt, double paletteDelta, float smoothing);
 };
 }
