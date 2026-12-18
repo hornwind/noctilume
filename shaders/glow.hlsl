@@ -51,6 +51,15 @@ float rayNoise(float x) {
     return lerp(rayHash(i), rayHash(i + 1), f);
 }
 
+// Average two samples across a pixel. At subpixel spacing the expected
+// brightness is more stable than sampling individual overlapping rays.
+float filteredRay(float x) {
+    float width = fwidth(x);
+    float offset = min(width, 1.0) * .288675;
+    float average = .5 * (rayNoise(x - offset) + rayNoise(x + offset));
+    return lerp(average, .5, smoothstep(.40, 1.15, width));
+}
+
 float4 auroraMain(Curtain input) : SV_Target {
     float h = input.altitude;
     float x = input.emission.x;
@@ -58,17 +67,17 @@ float4 auroraMain(Curtain input) : SV_Target {
     float flow = input.dynamics.y;
     float lift = input.dynamics.z;
     // Large bundles and thin filaments shear at different speeds.
-    float broad = rayNoise(.46*x + .18*flow);
-    float narrow = rayNoise(2.5*x + flow + 7);
+    float broad = filteredRay(.46*x + .18*flow);
+    float narrow = filteredRay(2.5*x + flow + 7);
     float strand = 8.1*x + 1.7*flow + .65*narrow + 41;
-    float fine = rayNoise(strand);
-    // Suppress subpixel shimmer where a fold compresses many rays together.
-    fine = lerp(fine, .5, smoothstep(.45, 1.4, fwidth(strand)));
+    float fine = filteredRay(strand);
     float rays = lerp(.67, .13 + .63*narrow + .84*fine*fine, .32 + .68*activity);
     float altitude = max(0,h) / (.47 + .29*broad + .14*narrow + .10*activity);
-    float edge = smoothstep(-.075, .032, h);
+    float footprint = min(fwidth(h), .13);
+    float edge = smoothstep(-.075 - .35*footprint, .032 + .35*footprint, h);
     float veil = edge * exp2(-4.4*altitude) * (1-smoothstep(.58,1,altitude));
-    float rim = exp2(-790*(h+.009)*(h+.009));
+    float spread = 1 + 91 * footprint * footprint;
+    float rim = exp2(-790*(h+.009)*(h+.009)/spread) * rsqrt(spread);
     float3 green = lerp(float3(.14,1,.26), float3(.04,.89,.69), input.emission.z);
     float3 high = lerp(float3(.47,.19,.78), float3(.93,.15,.23), lift);
     float3 spectrum = lerp(green, high, smoothstep(.26,.84,altitude));
@@ -77,7 +86,9 @@ float4 auroraMain(Curtain input) : SV_Target {
     float haze = exp2(-18*(h-.43)*(h-.43)) * (1-smoothstep(.68,1,h)) * edge;
     light += high * haze * (.016 + .063*activity*lift);
     light += float3(.77,.15,.46) * rim * (.035 + .30*activity*activity);
-    return float4(saturate(light * input.emission.y), 1);
+    // At a fold silhouette many columns converge into a single pixel.
+    float coverage = 1 - smoothstep(.34, 1.3, fwidth(x));
+    return float4(saturate(light * input.emission.y * coverage), 1);
 }
 float cloudHash(float2 p) {
     float3 q = frac(p.xyx * float3(.1031, .1030, .0973));

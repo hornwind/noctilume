@@ -282,6 +282,7 @@ void curtain(Frame& f, double t, float aspect, float strength, double colorTime,
     const double shape = .15*time*direction + phase;
     const double tintPhase = .027*colorTime + phase;
     append(f, [&] {
+        const unsigned first = f.vertices;
         for (int i = 0; i <= curtainSegments; ++i) {
             const double u = 2.*i/curtainSegments - 1.;
             const double p = u*aspect + drift;
@@ -313,6 +314,20 @@ void curtain(Frame& f, double t, float aspect, float strength, double colorTime,
                 f.curves[f.vertices++] = {{float(x + (lean-.18*x)*h),float(base + height*h)},
                                          h,{ray,light,hue},{local,flow,lift}};
             }
+        }
+        // A projected fold can reverse the order of adjacent rays. Feather
+        // the shared silhouette on both sides, before triangle rasterization.
+        for (unsigned i = first + 2; i + 2 < f.vertices; ++i) {
+            const auto& p = f.curves[i].position;
+            const auto& q = f.curves[i ^ 1u].position;
+            const auto& a = f.curves[i-2].position;
+            const auto& b = f.curves[i+2].position;
+            const float slope = (q.x-p.x)/(q.y-p.y);
+            const float left = (p.x-a.x) - slope*(p.y-a.y);
+            const float right = (b.x-p.x) - slope*(b.y-p.y);
+            const float spacing = std::min(std::abs(left),std::abs(right));
+            const float opacity = left*right <= 0 ? 0.f : fade(spacing*curtainSegments*1.6f);
+            f.curves[i].emission.y *= opacity;
         }
     });
 }
