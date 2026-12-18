@@ -16,7 +16,8 @@ struct Particle {
 };
 
 constexpr int cometCount = 3;
-constexpr int segments = 600;
+constexpr int segments = 1080;
+constexpr unsigned framingSamples = 601;
 struct Comet {
     DirectX::XMFLOAT2 position, velocity;
     float mass, hue;
@@ -38,6 +39,11 @@ struct Frame {
 
 void firework(Frame& frame, double age, float aspect, uint32_t key, float brightness,
               double colorTime, unsigned styleIndex, const DirectX::XMFLOAT2* origin = nullptr);
+
+struct Effects {
+    bool comets = true, stars = true, aurora = true, fireworks = true;
+    bool fullAurora = false;
+};
 
 class Scene {
     struct Burst { double start; uint32_t key; };
@@ -64,7 +70,7 @@ class Scene {
     void drawStars(Frame& frame, double seconds, float aspect, float brightness);
 public:
     explicit Scene(uint32_t initialSeed);
-    void sample(Frame& frame, double seconds, float aspect, bool aurora,
+    void sample(Frame& frame, double seconds, float aspect, const Effects& effects,
                 float brightness, double colorTime);
 };
 }

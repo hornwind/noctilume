@@ -131,9 +131,11 @@ void Renderer::draw(const scene::Frame* frame) {
         context->RSSetState(raster.Get());
         context->RSSetViewports(1,&viewport);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        upload(curves,frame->curves.data(),sizeof(scene::Vertex),frame->vertices);
-        context->PSSetShader(aurora.Get(),nullptr,0);
-        context->Draw(frame->vertices,0);
+        if (frame->vertices) {
+            upload(curves,frame->curves.data(),sizeof(scene::Vertex),frame->vertices);
+            context->PSSetShader(aurora.Get(),nullptr,0);
+            context->Draw(frame->vertices,0);
+        }
         if (frame->particles) {
             context->PSSetShader(glow.Get(),nullptr,0);
             upload(lights,frame->lights.data(),sizeof(scene::Particle),frame->particles);

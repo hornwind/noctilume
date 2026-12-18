@@ -24,7 +24,8 @@ constexpr float gravity = .024f;
 void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double colorTime,
                XMFLOAT2 focus, float zoom) {
     const auto rgb = tint(colorTime + c.hue);
-    const float size = .064f + .018f*c.mass;
+    const auto dustColor = tint(colorTime + c.hue + 62.);
+    const float size = .034f + .009f*c.mass;
     const float gain = brightness * fade(c.count / 54.f);
     if (c.count < 2) return;
 
@@ -49,12 +50,20 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
         } while (end+1 < c.count && end-i < 6);
         const auto b = point(end);
         const float age = .5f*(i+end)/segments;
-        const float tip = fade((distance + .5f*length)/(2.f*size));
-        const float radius = size*(1.f - .58f*age)*(.35f + .65f*tip);
-        const float tail = tip*fade(age*7.f)*fade(1-age)*fade((c.count-1-.5f*(i+end))/42.f);
+        const float tip = fade((distance + .5f*length)/(1.6f*size));
+        const float radius = size*(1.f - .42f*age)*(.58f + .42f*tip);
+        // A short soft leading edge, then continuous falloff to zero at the end.
+        const float remaining = 1.f-age*age;
+        const float falloff = std::exp2(-2.2f*age)*remaining*remaining;
+        const float tail = tip*falloff*fade((c.count-1-.5f*(i+end))/54.f);
+        const float warmth = .55f*fade(age);
+        const float core = .085f*std::exp2(-24.f*age);
+        const XMFLOAT3 shade{std::lerp(rgb.x,dustColor.x,warmth)+core,
+                             std::lerp(rgb.y,dustColor.y,warmth)+core,
+                             std::lerp(rgb.z,dustColor.z,warmth)+core};
         const int n = std::clamp(int(std::ceil(length/(.18f*radius))),1,maxSamples);
         // The glow profile integrates to approximately 0.56 radii across a line.
-        const auto color = dim(rgb,.065f*gain*tail*length/(.56f*radius*n));
+        const auto color = dim(shade,.065f*gain*tail*length/(.56f*radius*n));
         for (int j = 0; j < n; ++j) {
             const float u = (j+.5f)/n;
             const float x = (std::lerp(a.x,b.x,u)-focus.x)*zoom/aspect;
@@ -109,8 +118,8 @@ void Scene::reframe(float aspect, float response) {
     auto lo = comets.front().position;
     auto hi = lo;
     for (const auto& c : comets) {
-        for (unsigned i = 0; i < c.count; ++i) {
-            const auto p = c.trail[i];
+        for (unsigned i = 0; i < std::min(c.count,framingSamples); ++i) {
+            const auto p = c.trail[(c.head+segments+1-i) % (segments+1)];
             lo.x = std::min(lo.x,p.x);
             lo.y = std::min(lo.y,p.y);
             hi.x = std::max(hi.x,p.x);
@@ -301,36 +310,44 @@ Scene::Scene(uint32_t initialSeed) : seed(initialSeed),
         star.born = -star.lifetime*unit(star.key+8);
     }
 }
-void Scene::sample(Frame& f, double t, float aspect, bool aurora,
+void Scene::sample(Frame& f, double t, float aspect, const Effects& effects,
                    float brightness, double colorTime) {
-    f.vertices = f.particles = 0;
-    const double motion = 1.5*t;
+    f.vertices = f.particles = f.nebulae = 0;
     advance(t,aspect);
-    for (const auto& c : comets) drawComet(f,c,aspect,brightness,colorTime,focus,zoom);
-    f.trailSamples = f.particles;
-    // Independent long waves leave a faint curtain between brighter displays.
-    const double phase = t + 180.*unit(seed+324);
-    const float sky = aurora ? 1.f : float(.56 + .32*std::sin(.083*phase)
-                                              + .16*std::sin(.147*phase + 1.3));
-    for (int layer = 0; layer < 2; ++layer)
-        curtain(f, motion + 180.*unit(seed+324), aspect, brightness*sky, colorTime, layer);
-    for (const auto& event : turns) {
-        const double age = t-event.burst.start;
-        if (event.burst.start > 0 && age < 8.)
-            firework(f,3.75*age,aspect,event.burst.key,brightness,colorTime,
-                     mix(event.burst.key+93)%fireworkStyles,&event.center);
+    if (effects.comets) {
+        for (const auto& c : comets) drawComet(f,c,aspect,brightness,colorTime,focus,zoom);
     }
-    // At most two scheduled bursts can overlap with a 20 s maximum life and 12 s minimum gap.
+    f.trailSamples = f.particles;
+    if (effects.aurora) {
+        const double offset = 180.*unit(seed+324);
+        const double phase = t + offset;
+        const float sky = effects.fullAurora ? 1.f : float(.56 + .32*std::sin(.083*phase)
+                                                        + .16*std::sin(.147*phase + 1.3));
+        for (int layer = 0; layer < 2; ++layer)
+            curtain(f,1.5*t+offset,aspect,brightness*sky,colorTime,layer);
+    }
+
+    // Keep scheduled events on the same timeline while hidden.
     while (t >= next.start) {
         scheduledIndex = (scheduledIndex+1)%fireworkStyles;
         older = previous;
         previous = next;
         next = {previous.start + 12. + 34.*unit(previous.key+100), mix(previous.key+1)};
     }
-    if (older.start > 0) firework(f,1.5*(t-older.start),aspect,older.key,brightness,colorTime,
-                                   order[(scheduledIndex+fireworkStyles-1)%fireworkStyles]);
-    if (previous.start > 0) firework(f,1.5*(t-previous.start),aspect,previous.key,brightness,colorTime,
-                                      order[scheduledIndex]);
-    drawStars(f,t,aspect,brightness);
+    if (effects.fireworks) {
+        for (const auto& event : turns) {
+            const double age = t-event.burst.start;
+            if (event.burst.start > 0 && age < 8.)
+                firework(f,3.75*age,aspect,event.burst.key,brightness,colorTime,
+                         mix(event.burst.key+93)%fireworkStyles,&event.center);
+        }
+        if (older.start > 0)
+            firework(f,1.5*(t-older.start),aspect,older.key,brightness,colorTime,
+                     order[(scheduledIndex+fireworkStyles-1)%fireworkStyles]);
+        if (previous.start > 0)
+            firework(f,1.5*(t-previous.start),aspect,previous.key,brightness,colorTime,
+                     order[scheduledIndex]);
+    }
+    if (effects.stars) drawStars(f,t,aspect,brightness);
 }
 }

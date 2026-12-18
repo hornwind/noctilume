@@ -9,8 +9,9 @@
 
 namespace {
 struct State {
-    bool windowed{}, black{}, aurora{}, locked{}, displayOff{}, minimized{};
-    int exposure = 12, colorRate = 0;
+    bool windowed{}, black{}, locked{}, displayOff{}, minimized{};
+    scene::Effects effects;
+    int exposure = 9, colorRate = 0;
     bool resized = true, resetClock = true;
     UINT width{}, height{};
     uint32_t seed = GetTickCount();
@@ -25,7 +26,7 @@ void options() {
         const std::wstring_view arg(args[i]);
         if (arg == L"--windowed") state.windowed = true;
         else if (arg == L"--black") state.black = true;
-        else if (arg == L"--aurora") state.aurora = true;
+        else if (arg == L"--aurora") state.effects.fullAurora = true;
         else if (arg.starts_with(L"--seed=")) state.seed = wcstoul(args[i]+7,nullptr,10);
     }
     LocalFree(args);
@@ -42,6 +43,13 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_KEYDOWN:
         switch (w) {
+        case 'C': case 'S': case 'A': case 'F':
+            if (l & (1L << 30)) break; // Ignore auto-repeat for toggles only.
+            if (w == 'C') state.effects.comets = !state.effects.comets;
+            if (w == 'S') state.effects.stars = !state.effects.stars;
+            if (w == 'A') state.effects.aurora = !state.effects.aurora;
+            if (w == 'F') state.effects.fireworks = !state.effects.fireworks;
+            break;
         case VK_ESCAPE: PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
         case VK_UP: state.exposure = std::min(24, state.exposure + 1); break;
         case VK_DOWN: state.exposure = std::max(-12, state.exposure - 1); break;
@@ -146,7 +154,7 @@ void run(HWND hwnd) {
         brightness = std::lerp(brightness, target, float(1. - std::exp(-dt * 8.)));
         last = now;
         if (!state.black) simulation.sample(frame,elapsed,float(state.width)/state.height,
-                                            state.aurora,brightness,colorTime);
+                                            state.effects,brightness,colorTime);
         renderer.draw(state.black ? nullptr : &frame);
         ++frames;
         const double interval = duration<double>(now-report).count();
@@ -201,7 +209,3 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         return 1;
     }
 }
-
-
-
-

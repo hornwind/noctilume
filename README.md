@@ -14,7 +14,9 @@ build\Noctilume.exe --windowed --seed=42
 
 The executable includes the compiled shaders and static C++ runtime. Run without arguments for borderless fullscreen on the primary display. Press **Escape** to exit.
 
-Use **Up / Down** to brighten or dim all effects. The default is 8x the original linear intensity, adjustable from 0.125x to 64x in quarter stops. **Right / Left** speeds up or slows down the palette from 0.125x to 16x without changing motion or event timing. At 1x each palette transition takes 60 seconds. Settings reset on launch.
+Press **C** for comets, **S** for stars and supernovae, **A** for the aurora, and **F** for all fireworks. Each key toggles its effect independently. All four start enabled. Hidden effects stay on the same timeline.
+
+Use **Up / Down** to brighten or dim all effects. The default is approximately 4.76x the original linear intensity, adjustable from 0.125x to 64x in quarter stops. **Right / Left** speeds up or slows down the palette from 0.125x to 16x without changing motion or event timing. At 1x each palette transition takes 60 seconds. Settings reset on launch.
 
 | Option | Behavior |
 | --- | --- |
@@ -42,7 +44,7 @@ Scheduled displays cycle through a seeded shuffle of nine styles. Turn bursts ch
 | Rockets | A staggered fan of accelerating colored trails with secondary bursts |
 | Fish | Short, weaving paths with scattered embers |
 
-The comets start with seeded random masses, positions and velocities. The simulation runs at 40% speed and evaluates three pairs 30 times per second using softened gravity and symplectic Euler integration. A comet leaving the viewport is immediately replaced with a fresh trail. Only the soft trails are drawn. Initial colors are spaced around a randomly rotated palette. Each trail uses overlapping radial glows weighted by path length, avoiding folded strip edges at sharp turns. The view tracks twenty seconds of paths and aims to fill 63% of the limiting screen dimension.
+The comets start with seeded random masses, positions and velocities. The simulation runs at 40% speed and evaluates three pairs 30 times per second using softened gravity and symplectic Euler integration. A comet leaving the viewport is immediately replaced with a fresh trail. Only the soft trails are drawn. Initial colors are spaced around a randomly rotated palette. Each trail uses overlapping radial glows weighted by path length, avoiding folded strip edges at sharp turns. Trails retain 36 seconds of motion and fade from a pale leading edge into a faint colored tip. The view tracks only the latest twenty seconds of paths and aims to fill 63% of the limiting screen dimension.
 
 Edit `src/simulation/scene.cpp` for scene timing, `src/simulation/math.h` for the shared palette and `src/simulation/fireworks.cpp` for burst styles. The CPU samples curves and particle instances into fixed arrays. The renderer submits up to four draws per scene frame. `shaders/glow.hlsl` shapes the light and allows the full SDR range for manual brightness control. Trails use screen blending in linear RGB so both colors contribute at crossings. Nebulae also use screen blending. The aurora and point lights use per-channel maximum blending. Frame-average luminance and illuminated area still need measurement.
 
