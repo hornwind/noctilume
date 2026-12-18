@@ -1,0 +1,142 @@
+#include "renderer.h"
+#include <dxcore.h>
+#include <algorithm>
+#include <glow_vs.h>
+#include <glow_particle.h>
+#include <glow_ps.h>
+#include <glow_aurora.h>
+
+Renderer::Renderer(HWND window) {
+    Ptr<IDXGIFactory6> factory;
+    Ptr<IDXCoreAdapterFactory> core;
+    check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), L"Create DXGI factory");
+    check(DXCoreCreateAdapterFactory(IID_PPV_ARGS(&core)), L"Create DXCore factory");
+    for (UINT i = 0;; ++i) {
+        Ptr<IDXGIAdapter1> adapter;
+        const auto hr = factory->EnumAdapterByGpuPreference(i,
+            DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&adapter));
+        if (hr == DXGI_ERROR_NOT_FOUND) break;
+        check(hr, L"Enumerate graphics adapters");
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(adapter->GetDesc1(&desc)) || desc.VendorId != 0x8086 ||
+            (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+        Ptr<IDXCoreAdapter> candidate;
+        bool integrated = false;
+        LUID id{};
+        if (FAILED(core->GetAdapterByLuid(desc.AdapterLuid, IID_PPV_ARGS(&candidate))) ||
+            FAILED(candidate->GetProperty(DXCoreAdapterProperty::IsIntegrated, &integrated)) ||
+            FAILED(candidate->GetProperty(DXCoreAdapterProperty::InstanceLuid, &id)) ||
+            !integrated || id.LowPart != desc.AdapterLuid.LowPart ||
+            id.HighPart != desc.AdapterLuid.HighPart) continue;
+        constexpr D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+        if (SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION,
+            &device, nullptr, &context))) {
+            OutputDebugStringW(desc.Description);
+            OutputDebugStringW(L"\n");
+            break;
+        }
+    }
+    if (!device) throw Failure{DXGI_ERROR_UNSUPPORTED, L"No verified Intel integrated GPU with D3D11 support"};
+
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    Ptr<IDXGISwapChain1> base;
+    check(factory->CreateSwapChainForHwnd(device.Get(),window,&desc,nullptr,nullptr,&base), L"Create swap chain");
+    check(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), L"Disable exclusive fullscreen");
+    check(base.As(&chain), L"Access swap chain");
+    check(chain->SetMaximumFrameLatency(1), L"Set frame latency");
+
+    D3D11_RASTERIZER_DESC rs{};
+    rs.FillMode = D3D11_FILL_SOLID;
+    rs.CullMode = D3D11_CULL_NONE;
+    rs.DepthClipEnable = TRUE;
+    check(device->CreateRasterizerState(&rs,&raster), L"Create rasterizer");
+    D3D11_BLEND_DESC bs{};
+    // MAX keeps every channel within the shader ceiling regardless of overlap.
+    bs.RenderTarget[0] = {TRUE,D3D11_BLEND_ONE,D3D11_BLEND_ONE,D3D11_BLEND_OP_MAX,
+        D3D11_BLEND_ONE,D3D11_BLEND_ONE,D3D11_BLEND_OP_MAX,D3D11_COLOR_WRITE_ENABLE_ALL};
+    check(device->CreateBlendState(&bs,&blend), L"Create glow blend state");
+    check(device->CreatePixelShader(glow_ps,sizeof glow_ps,nullptr,&glow), L"Create glow shader");
+    check(device->CreatePixelShader(glow_aurora,sizeof glow_aurora,nullptr,&aurora), L"Create aurora shader");
+    setup(curves,glow_vs,sizeof glow_vs,sizeof(scene::Frame::curves),false);
+    setup(lights,glow_particle,sizeof glow_particle,sizeof(scene::Frame::lights),true);
+}
+
+void Renderer::setup(Batch& b, const void* code, size_t length, UINT bytes, bool instanced) {
+    check(device->CreateVertexShader(code,length,nullptr,&b.shader), L"Create vertex shader");
+    const auto type = instanced ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
+    const UINT step = instanced ? 1u : 0u;
+    const D3D11_INPUT_ELEMENT_DESC layout[] = {
+        {"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,type,step},
+        {"TEXCOORD",0,instanced ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT,0,8,type,step},
+        {"COLOR",0,DXGI_FORMAT_R32G32B32_FLOAT,0,D3D11_APPEND_ALIGNED_ELEMENT,type,step}
+    };
+    check(device->CreateInputLayout(layout,3,code,length,&b.layout), L"Create input layout");
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = bytes;
+    desc.Usage = D3D11_USAGE_DYNAMIC;
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    check(device->CreateBuffer(&desc,nullptr,&b.buffer), L"Allocate geometry");
+}
+
+void Renderer::resize(UINT width, UINT height) {
+    const double scale = std::min({1.,1920./width,1080./height});
+    width = std::max(1u,UINT(width*scale + .5));
+    height = std::max(1u,UINT(height*scale + .5));
+    context->OMSetRenderTargets(0,nullptr,nullptr);
+    target.Reset();
+    check(chain->ResizeBuffers(0,width,height,DXGI_FORMAT_UNKNOWN,
+        DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT), L"Resize swap chain");
+    Ptr<ID3D11Texture2D> texture;
+    check(chain->GetBuffer(0,IID_PPV_ARGS(&texture)), L"Access back buffer");
+    D3D11_RENDER_TARGET_VIEW_DESC view{};
+    view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    check(device->CreateRenderTargetView(texture.Get(),&view,&target), L"Create sRGB view");
+    viewport = {0,0,float(width),float(height),0,1};
+}
+
+void Renderer::upload(Batch& b, const void* data, UINT stride, UINT count) {
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    check(context->Map(b.buffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped), L"Stream geometry");
+    memcpy(mapped.pData,data,stride*count);
+    context->Unmap(b.buffer.Get(),0);
+    constexpr UINT offset = 0;
+    context->IASetInputLayout(b.layout.Get());
+    context->IASetVertexBuffers(0,1,b.buffer.GetAddressOf(),&stride,&offset);
+    context->VSSetShader(b.shader.Get(),nullptr,0);
+}
+
+void Renderer::draw(const scene::Frame* frame) {
+    constexpr float black[] = {0,0,0,1};
+    context->ClearRenderTargetView(target.Get(),black);
+    if (frame) {
+        context->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+        context->OMSetBlendState(blend.Get(),nullptr,~0u);
+        context->RSSetState(raster.Get());
+        context->RSSetViewports(1,&viewport);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        upload(curves,frame->curves.data(),sizeof(scene::Vertex),frame->vertices);
+        if (frame->vertices > frame->ribbonVertices) {
+            context->PSSetShader(aurora.Get(),nullptr,0);
+            context->Draw(frame->vertices - frame->ribbonVertices,frame->ribbonVertices);
+        }
+        context->PSSetShader(glow.Get(),nullptr,0);
+        if (frame->ribbonVertices) context->Draw(frame->ribbonVertices,0);
+        if (frame->particles) {
+            upload(lights,frame->lights.data(),sizeof(scene::Particle),frame->particles);
+            context->DrawInstanced(4,frame->particles,0,0);
+        }
+    }
+    check(chain->Present(1,0), L"Present frame");
+}
+
+
