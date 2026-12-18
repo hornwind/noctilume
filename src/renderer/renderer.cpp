@@ -7,8 +7,7 @@
 #include <glow_aurora.h>
 #include <glow_nebula.h>
 
-Renderer::Renderer(HWND window) {
-    Ptr<IDXGIFactory6> factory;
+Renderer::Renderer() {
     Ptr<IDXCoreAdapterFactory> core;
     check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), L"Create DXGI factory");
     check(DXCoreCreateAdapterFactory(IID_PPV_ARGS(&core)), L"Create DXCore factory");
@@ -40,20 +39,6 @@ Renderer::Renderer(HWND window) {
     }
     if (!device) throw Failure{DXGI_ERROR_UNSUPPORTED, L"No verified Intel integrated GPU with D3D11 support"};
 
-    DXGI_SWAP_CHAIN_DESC1 desc{};
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 2;
-    desc.Scaling = DXGI_SCALING_STRETCH;
-    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    Ptr<IDXGISwapChain1> base;
-    check(factory->CreateSwapChainForHwnd(device.Get(),window,&desc,nullptr,nullptr,&base), L"Create swap chain");
-    check(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), L"Disable exclusive fullscreen");
-    check(base.As(&chain), L"Access swap chain");
-    check(chain->SetMaximumFrameLatency(1), L"Set frame latency");
-
     D3D11_RASTERIZER_DESC rs{};
     rs.FillMode = D3D11_FILL_SOLID;
     rs.CullMode = D3D11_CULL_NONE;
@@ -76,6 +61,22 @@ Renderer::Renderer(HWND window) {
     setup(lights,glow_particle,sizeof glow_particle,sizeof(scene::Frame::lights),true);
 }
 
+void Renderer::attach(Surface& surface, HWND window) {
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    Ptr<IDXGISwapChain1> base;
+    check(factory->CreateSwapChainForHwnd(device.Get(),window,&desc,nullptr,nullptr,&base), L"Create swap chain");
+    check(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), L"Disable exclusive fullscreen");
+    check(base.As(&surface.chain), L"Access swap chain");
+    check(surface.chain->SetMaximumFrameLatency(1), L"Set frame latency");
+}
+
 void Renderer::setup(Batch& b, const void* code, size_t length, UINT bytes, bool instanced) {
     check(device->CreateVertexShader(code,length,nullptr,&b.shader), L"Create vertex shader");
     const auto type = instanced ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
@@ -95,21 +96,21 @@ void Renderer::setup(Batch& b, const void* code, size_t length, UINT bytes, bool
     check(device->CreateBuffer(&desc,nullptr,&b.buffer), L"Allocate geometry");
 }
 
-void Renderer::resize(UINT width, UINT height) {
+void Renderer::resize(Surface& surface, UINT width, UINT height) {
     const double scale = std::min({1.,1920./width,1080./height});
     width = std::max(1u,UINT(width*scale + .5));
     height = std::max(1u,UINT(height*scale + .5));
     context->OMSetRenderTargets(0,nullptr,nullptr);
-    target.Reset();
-    check(chain->ResizeBuffers(0,width,height,DXGI_FORMAT_UNKNOWN,
+    surface.target.Reset();
+    check(surface.chain->ResizeBuffers(0,width,height,DXGI_FORMAT_UNKNOWN,
         DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT), L"Resize swap chain");
     Ptr<ID3D11Texture2D> texture;
-    check(chain->GetBuffer(0,IID_PPV_ARGS(&texture)), L"Access back buffer");
+    check(surface.chain->GetBuffer(0,IID_PPV_ARGS(&texture)), L"Access back buffer");
     D3D11_RENDER_TARGET_VIEW_DESC view{};
     view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-    check(device->CreateRenderTargetView(texture.Get(),&view,&target), L"Create sRGB view");
-    viewport = {0,0,float(width),float(height),0,1};
+    check(device->CreateRenderTargetView(texture.Get(),&view,&surface.target), L"Create sRGB view");
+    surface.viewport = {0,0,float(width),float(height),0,1};
 }
 
 void Renderer::upload(Batch& b, const void* data, UINT stride, UINT count) {
@@ -123,14 +124,14 @@ void Renderer::upload(Batch& b, const void* data, UINT stride, UINT count) {
     context->VSSetShader(b.shader.Get(),nullptr,0);
 }
 
-void Renderer::draw(const scene::Frame* frame) {
+void Renderer::draw(Surface& surface, const scene::Frame* frame) {
     constexpr float black[] = {0,0,0,1};
-    context->ClearRenderTargetView(target.Get(),black);
+    context->ClearRenderTargetView(surface.target.Get(),black);
     if (frame) {
-        context->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+        context->OMSetRenderTargets(1,surface.target.GetAddressOf(),nullptr);
         context->OMSetBlendState(blend.Get(),nullptr,~0u);
         context->RSSetState(raster.Get());
-        context->RSSetViewports(1,&viewport);
+        context->RSSetViewports(1,&surface.viewport);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         if (frame->vertices) {
             upload(curves,frame->curves.data(),sizeof(scene::Vertex),frame->vertices);
@@ -157,5 +158,5 @@ void Renderer::draw(const scene::Frame* frame) {
             }
         }
     }
-    check(chain->Present(1,0), L"Present frame");
+    check(surface.chain->Present(1,0), L"Present frame");
 }

@@ -14,8 +14,7 @@ class Renderer {
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     Ptr<ID3D11Device> device;
     Ptr<ID3D11DeviceContext> context;
-    Ptr<IDXGISwapChain2> chain;
-    Ptr<ID3D11RenderTargetView> target;
+    Ptr<IDXGIFactory6> factory;
     Ptr<ID3D11RasterizerState> raster;
     Ptr<ID3D11BlendState> blend, trailBlend;
     Ptr<ID3D11PixelShader> glow, aurora, nebula;
@@ -24,14 +23,20 @@ class Renderer {
         Ptr<ID3D11InputLayout> layout;
         Ptr<ID3D11Buffer> buffer;
     } curves, lights;
-    D3D11_VIEWPORT viewport{};
     void setup(Batch&, const void*, size_t, UINT, bool);
     void upload(Batch&, const void*, UINT, UINT);
 public:
-    explicit Renderer(HWND window);
-    void resize(UINT width, UINT height);
-    HANDLE latency() const { return chain->GetFrameLatencyWaitableObject(); }
-    void draw(const scene::Frame* frame);
+    struct Surface {
+    private:
+        friend class Renderer;
+        Ptr<IDXGISwapChain2> chain;
+        Ptr<ID3D11RenderTargetView> target;
+        D3D11_VIEWPORT viewport{};
+    public:
+        HANDLE latency() const { return chain->GetFrameLatencyWaitableObject(); }
+    };
+    Renderer();
+    void attach(Surface&, HWND window);
+    void resize(Surface&, UINT width, UINT height);
+    void draw(Surface&, const scene::Frame* frame);
 };
-
-
