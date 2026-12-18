@@ -17,7 +17,7 @@ class Renderer {
     Ptr<IDXGISwapChain2> chain;
     Ptr<ID3D11RenderTargetView> target;
     Ptr<ID3D11RasterizerState> raster;
-    Ptr<ID3D11BlendState> blend;
+    Ptr<ID3D11BlendState> blend, trailBlend;
     Ptr<ID3D11PixelShader> glow, aurora;
     struct Batch {
         Ptr<ID3D11VertexShader> shader;

@@ -59,10 +59,15 @@ Renderer::Renderer(HWND window) {
     rs.DepthClipEnable = TRUE;
     check(device->CreateRasterizerState(&rs,&raster), L"Create rasterizer");
     D3D11_BLEND_DESC bs{};
-    // MAX keeps every channel within the shader ceiling regardless of overlap.
+    // Keep the brighter channel for the aurora and particles.
     bs.RenderTarget[0] = {TRUE,D3D11_BLEND_ONE,D3D11_BLEND_ONE,D3D11_BLEND_OP_MAX,
         D3D11_BLEND_ONE,D3D11_BLEND_ONE,D3D11_BLEND_OP_MAX,D3D11_COLOR_WRITE_ENABLE_ALL};
     check(device->CreateBlendState(&bs,&blend), L"Create glow blend state");
+    // Screen in linear RGB: source + destination * (1 - source).
+    // Both trails contribute smoothly, independent of their draw order.
+    bs.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    bs.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_COLOR;
+    check(device->CreateBlendState(&bs,&trailBlend), L"Create trail blend state");
     check(device->CreatePixelShader(glow_ps,sizeof glow_ps,nullptr,&glow), L"Create glow shader");
     check(device->CreatePixelShader(glow_aurora,sizeof glow_aurora,nullptr,&aurora), L"Create aurora shader");
     setup(curves,glow_vs,sizeof glow_vs,sizeof(scene::Frame::curves),false);
@@ -125,18 +130,20 @@ void Renderer::draw(const scene::Frame* frame) {
         context->RSSetViewports(1,&viewport);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         upload(curves,frame->curves.data(),sizeof(scene::Vertex),frame->vertices);
-        if (frame->vertices > frame->ribbonVertices) {
-            context->PSSetShader(aurora.Get(),nullptr,0);
-            context->Draw(frame->vertices - frame->ribbonVertices,frame->ribbonVertices);
-        }
-        context->PSSetShader(glow.Get(),nullptr,0);
-        if (frame->ribbonVertices) context->Draw(frame->ribbonVertices,0);
+        context->PSSetShader(aurora.Get(),nullptr,0);
+        context->Draw(frame->vertices,0);
         if (frame->particles) {
+            context->PSSetShader(glow.Get(),nullptr,0);
             upload(lights,frame->lights.data(),sizeof(scene::Particle),frame->particles);
-            context->DrawInstanced(4,frame->particles,0,0);
+            if (frame->trailSamples) {
+                context->OMSetBlendState(trailBlend.Get(),nullptr,~0u);
+                context->DrawInstanced(4,frame->trailSamples,0,0);
+            }
+            if (frame->particles > frame->trailSamples) {
+                context->OMSetBlendState(blend.Get(),nullptr,~0u);
+                context->DrawInstanced(4,frame->particles-frame->trailSamples,0,frame->trailSamples);
+            }
         }
     }
     check(chain->Present(1,0), L"Present frame");
 }
-
-
