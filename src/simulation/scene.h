@@ -6,8 +6,9 @@
 namespace scene {
 struct Vertex {
     DirectX::XMFLOAT2 position;
-    float across;
-    DirectX::XMFLOAT3 color;
+    float altitude;
+    DirectX::XMFLOAT3 emission;
+    DirectX::XMFLOAT3 dynamics;
 };
 
 struct Particle {

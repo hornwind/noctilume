@@ -83,9 +83,10 @@ void Renderer::setup(Batch& b, const void* code, size_t length, UINT bytes, bool
     const D3D11_INPUT_ELEMENT_DESC layout[] = {
         {"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,type,step},
         {"TEXCOORD",0,instanced ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT,0,8,type,step},
-        {"COLOR",0,DXGI_FORMAT_R32G32B32_FLOAT,0,D3D11_APPEND_ALIGNED_ELEMENT,type,step}
+        {"COLOR",0,DXGI_FORMAT_R32G32B32_FLOAT,0,D3D11_APPEND_ALIGNED_ELEMENT,type,step},
+        {"TEXCOORD",1,DXGI_FORMAT_R32G32B32_FLOAT,0,D3D11_APPEND_ALIGNED_ELEMENT,type,step}
     };
-    check(device->CreateInputLayout(layout,3,code,length,&b.layout), L"Create input layout");
+    check(device->CreateInputLayout(layout,instanced ? 3u : 4u,code,length,&b.layout), L"Create input layout");
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth = bytes;
     desc.Usage = D3D11_USAGE_DYNAMIC;

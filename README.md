@@ -42,14 +42,14 @@ Noctilume.exe --black
 | --- | --- |
 | `--windowed` | Open a resizable window |
 | `--seed=42` | Set a decimal 32-bit seed |
-| `--aurora` | Hold the aurora at full strength |
+| `--aurora` | Keep both aurora layers at full overall strength while local waves continue |
 | `--black` | Clear and present black frames with effects disabled |
 
 The default seed comes from the system tick count. Supply the same seed to reproduce the initial composition and seeded event choices.
 
 ## Visual tour
 
-Three bodies interact through softened gravity, leaving curved trails that fade with age. The view follows their recent paths. Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Two aurora layers drift and vary in intensity.
+Three bodies interact through softened gravity, leaving curved trails that fade with age. The view follows their recent paths. Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Two aurora curtains drift independently. Waves of light travel along their folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.
 
 Fireworks include peony shells, chrysanthemum spokes, willow streamers, palm fronds, rings, splitting crossettes, sequential bouquets, rocket fans and weaving fish. The [PBS fireworks guide](https://www.pbs.org/a-capitol-fourth/fireworks-fun/firework-names/) illustrates several of these shapes. Scheduled displays cycle through all nine styles in a seeded shuffle. Each comet can independently trigger a burst on a sharp turn, including simultaneous turns.
 
@@ -88,4 +88,5 @@ CMake compiles the HLSL shaders with FXC and embeds them in `build\Noctilume.exe
 The CPU samples the scene into fixed arrays. D3D11 draws curves and instanced glows with maximum and screen blending. The render loop targets 30 FPS, waits for frame deadlines and DXGI back pressure, and caps the render surface at 1920 × 1080. Rendering pauses when the window is minimized, the session is locked or the display turns off.
 
 The Release build has compiled successfully with MSVC and Ninja. Power consumption, average luminance and illuminated area remain unmeasured. Device loss currently exits with a diagnostic. Automatic recovery and external configuration are not implemented.
+
 

@@ -265,38 +265,58 @@ void Scene::drawStars(Frame& f, double t, float aspect, float brightness) {
     }
 }
 namespace {
-// Two sheets at different depths. The lower edge doubles back in places,
-// while the rays lean towards a common point above the viewer.
-void curtain(Frame& f, double t, float aspect, float strength, double colorTime, int layer) {
-    const double phase = t*.11 + layer*3.7;
-    const double drift = .17*std::sin(.63*phase) + .09*std::cos(.29*phase);
-    const float hue = float(.5 + .5*std::sin(.027*colorTime + layer*1.9));
-    const float gain = strength * (layer ? .021f : .012f);
+// Each sheet has its own drift, activity cycle and travelling concentrations
+// of light. Evaluate the slow fields per column, leaving fine rays to the GPU.
+void curtain(Frame& f, double t, float aspect, float strength, double colorTime,
+             int layer, uint32_t key, bool full) {
+    const double phase = DirectX::XM_2PI*unit(key);
+    const double direction = layer ? 1. : -1.;
+    const double time = t*(.84 + .32*unit(key+1));
+    const double drift = .18*std::sin(.051*time + phase) + .11*std::cos(.083*time);
+    const double bend = .21*std::sin(.037*time + phase);
+    const double lean = .085*std::sin(.054*time + phase);
+    const float activity = fade(float(.50 + .32*std::sin(.057*time + phase)
+                                         + .26*std::cos(.093*time - phase)));
+    const float gain = strength * (layer ? .021f : .012f)
+                     * (full ? 1.f : .24f + .76f*activity);
+    const double shape = .15*time*direction + phase;
+    const double tintPhase = .027*colorTime + phase;
     append(f, [&] {
         for (int i = 0; i <= curtainSegments; ++i) {
-            const double u = 2. * i / curtainSegments - 1.;
+            const double u = 2.*i/curtainSegments - 1.;
             const double p = u*aspect + drift;
-            const double wave = 3.2*p + phase + .6*std::sin(1.7*p - phase*.48);
-            const double fold = 9.*p - phase*.74 + 1.65*std::sin(wave);
-            const double x = 1.28*u + (.16*std::sin(wave) + .082*std::sin(fold))/aspect;
-            const double base = .04 - .28*layer + .16*u + .15*std::cos(wave)
-                              + .059*std::cos(fold) + .025*std::sin(2.3*fold + phase);
-            const double height = (.73 + .17*std::sin(2.6*p - phase)
-                                  + .11*std::cos(fold*.63)) * (layer ? 1. : .78);
-            const double lean = -.18*x + .065*std::sin(phase*.4);
-            const float light = gain * fade(float((1.-std::abs(u))*6.))
-                              * float(.69 + .31*std::cos(wave - .7));
-            // Reuse the strip layout: height, then ray coordinate, radiance and hue.
-            const float ray = float(18.*p + 1.2*std::sin(wave) + .47*std::sin(fold) + layer*83.);
+            // Uneven wave fronts move along the arc, independently of its folds.
+            const double front = 2.45*p - direction*.31*time + phase
+                               + .69*std::sin(1.7*p + .13*time);
+            const float surge = fade(float(.22 + .76*std::cos(front)));
+            const float patch = fade(float(.47 + .33*std::sin(5.3*p + .23*time - phase)
+                                              + .25*std::cos(2.4*p - .11*time)));
+            const float local = .49f*surge + .33f*patch + .18f*activity;
+            const double wave = 2.65*p + shape + .72*std::sin(1.8*p - .47*shape);
+            const double fold = 8.6*p - .77*shape + 1.57*std::sin(wave)
+                              + .52*local*std::sin(4.2*p - .47*time);
+            const double curl = .44 + .56*local;
+            const double x = 1.28*u + (.16*std::sin(wave) + .097*curl*std::sin(fold))/aspect;
+            const double base = .06 - .29*layer + bend*u + .14*std::cos(wave)
+                              + curl*(.085*std::cos(fold) + .023*std::sin(2.1*fold + shape));
+            const double height = (.57 + .44*local + .12*std::sin(2.6*p - shape)
+                                  + .07*std::cos(.63*fold)) * (layer ? 1. : .81);
+            const float light = gain*fade(float((1.-std::abs(u))*6.))
+                              * (.22f + .71f*patch + .89f*surge);
+            const float hue = float(.5 + .32*std::sin(tintPhase + .95*p)
+                                       + .18*std::cos(wave*.71 + tintPhase));
+            const float ray = float(17.*p + .83*std::sin(wave) + .42*std::sin(fold) + layer*83.);
+            const float flow = float(1.35*std::sin(.19*time + 2.3*p + phase)
+                                     + .48*std::sin(.36*time - 3.1*p));
+            const float lift = float(.5 + .5*std::sin(front - .67*time + .38*std::sin(fold)));
             for (float h : {-.13f, 1.f}) {
-                f.curves[f.vertices++] = {{float(x + lean*h),float(base + height*h)},
-                                         h, {ray,light,hue}};
+                f.curves[f.vertices++] = {{float(x + (lean-.18*x)*h),float(base + height*h)},
+                                         h,{ray,light,hue},{local,flow,lift}};
             }
         }
     });
 }
 }
-
 void Effect::update(double dt, double paletteDelta, float smoothing) {
     const float target = std::exp2(exposure * .25f);
     if (restart) {
@@ -359,15 +379,10 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
     auto& skyEffect = effects.aurora;
     if (skyEffect.enabled) {
         skyEffect.update(dt,paletteDelta,smoothing);
-        const double offset = 180.*unit(seed+324);
-        const double phase = skyEffect.seconds + offset;
-        const float sky = effects.fullAurora ? 1.f : float(.56 + .32*std::sin(.083*phase)
-                                                        + .16*std::sin(.147*phase + 1.3));
         for (int layer = 0; layer < 2; ++layer)
-            curtain(f,1.5*skyEffect.seconds+offset,aspect,brightness*skyEffect.gain*sky,
-                    skyEffect.colorTime,layer);
+            curtain(f,skyEffect.seconds,aspect,brightness*skyEffect.gain,skyEffect.colorTime,
+                    layer,mix(seed+324+layer),effects.fullAurora);
     }
-
     if (bursts.enabled) {
         const double t = bursts.seconds;
         const double colorTime = bursts.colorTime;
