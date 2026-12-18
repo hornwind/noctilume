@@ -1,54 +1,90 @@
 # Noctilume
 
-A silent Windows 11 x64 ambient graphics prototype. Run on an Intel integrated GPU with Direct3D feature level 11_0 or higher. If DXCore cannot confirm the adapter, startup stops with a diagnostic. Windows may still route presentation through a discrete GPU.
+Noctilume is a silent ambient animation for Windows 11. Three comets orbit one another beneath drifting auroras, stars and fireworks. This working prototype generates the scene in real time.
+
+## Quick start
+
+On a [compatible Intel integrated GPU](#requirements), run `Noctilume.exe` for borderless fullscreen on the primary display. Press **Escape** to exit. Use `--windowed` for a resizable window with frame statistics and the seed in its title.
+
+The built executable embeds its shaders and uses the static C++ runtime. It can run independently on a compatible machine.
+
+## Keyboard controls
+
+All four effects start enabled. Tap an effect key to toggle it on release. Hold it while pressing arrows to adjust that effect without toggling it.
+
+| Key | Tap | Hold + Up / Down | Hold + Right / Left |
+| --- | --- | --- | --- |
+| C | Comets | Brighten / dim | Faster / slower motion |
+| S | Stars and supernovae | Brighten / dim | Faster / slower evolution |
+| A | Aurora | Brighten / dim | Faster / slower drift |
+| F | Fireworks | Brighten / dim | Faster / slower effects and scheduling |
+
+Per-effect brightness ranges from 1/16x to 16x and speed from 1/8x to 8x. Adjustments use quarter-stop steps.
+
+| Key | Action |
+| --- | --- |
+| Up / Down | Increase / decrease global brightness from 0.125x to 64x |
+| Right / Left | Speed up / slow down global palette transitions from 0.125x to 16x |
+| R | Enable all effects and restore default brightness, speeds and palette rate |
+| Escape | Exit |
+
+Plain arrows do not change motion. The default global brightness is about 4.76x linear intensity. At the default palette rate, a transition takes 60 seconds. Reset preserves the scene timeline, and disabled effects continue along their timelines. Settings do not persist between launches.
+
+## Command line
+
+```bat
+Noctilume.exe --windowed --seed=42
+Noctilume.exe --aurora
+Noctilume.exe --black
+```
+
+| Option | Behavior |
+| --- | --- |
+| `--windowed` | Open a resizable window |
+| `--seed=42` | Set a decimal 32-bit seed |
+| `--aurora` | Hold the aurora at full strength |
+| `--black` | Clear and present black frames with effects disabled |
+
+The default seed comes from the system tick count. Supply the same seed to reproduce the initial composition and seeded event choices.
+
+## Visual tour
+
+Three bodies interact through softened gravity, leaving curved trails that fade with age. The view follows their recent paths. Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Two aurora layers drift and vary in intensity.
+
+Fireworks include peony shells, chrysanthemum spokes, willow streamers, palm fronds, rings, splitting crossettes, sequential bouquets, rocket fans and weaving fish. The [PBS fireworks guide](https://www.pbs.org/a-capitol-fourth/fireworks-fun/firework-names/) illustrates several of these shapes. Scheduled displays cycle through all nine styles in a seeded shuffle. Each comet can independently trigger a burst on a sharp turn, including simultaneous turns.
+
+## Requirements
+
+- Windows 11 x64 with an AVX2-capable CPU for Release builds
+- Intel integrated GPU with Direct3D 11 feature level 11_0 or higher and DXCore support
+- A graphics driver that exposes the integrated adapter identity through DXCore
+
+The app stops with a diagnostic if it cannot verify a suitable Intel integrated adapter. There is no WARP or discrete-GPU fallback. Windows may still route presentation through another GPU on hybrid systems.
 
 ## Build
 
-Use an x64 Visual Studio 2022 developer prompt with MSVC, the Windows SDK including FXC, CMake 3.24+, and Ninja. Release targets AVX2.
+Open an **x64 Visual Studio 2022 Developer Command Prompt** with MSVC, the Windows SDK and its x64 FXC compiler, CMake 3.24 or newer, and Ninja available. Run these commands from the project directory.
 
 ```bat
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-build\Noctilume.exe --windowed --seed=42
+build\Noctilume.exe
 ```
 
-The executable includes the compiled shaders and static C++ runtime. Run without arguments for borderless fullscreen on the primary display. Press **Escape** to exit.
+CMake compiles the HLSL shaders with FXC and embeds them in `build\Noctilume.exe`.
 
-Press **C** for comets, **S** for stars and supernovae, **A** for the aurora, and **F** for all fireworks. Each key toggles its effect independently. All four start enabled. Hidden effects stay on the same timeline.
+## Source guide
 
-Tap an effect key to toggle it on release. Hold it and use **Up / Down** to adjust its brightness (1/16x to 16x), or **Right / Left** to adjust its animation speed (1/8x to 8x). For example, **F + Right** speeds up fireworks and their schedule. Release the letter without toggling after an adjustment. **R** restores all four effects, their default speeds and brightness, and global brightness and palette speed without restarting the scene.
-
-Use **Up / Down** to brighten or dim all effects. The default is approximately 4.76x the original linear intensity, adjustable from 0.125x to 64x in quarter stops. **Right / Left** speeds up or slows down the palette from 0.125x to 16x without changing motion or event timing. At 1x each palette transition takes 60 seconds. Settings reset on launch.
-
-| Option | Behavior |
+| Location | Responsibility |
 | --- | --- |
-| `--windowed` | Resizable window with average FPS, frame interval and seed in the title |
-| `--seed=42` | Repeat the same composition using a decimal 32-bit seed |
-| `--aurora` | Hold the aurora at full strength |
-| `--black` | Keep frame scheduling, clearing and presentation active with all effects disabled |
+| `src/main.cpp` | Window, input, timing and application lifecycle |
+| `src/simulation/scene.cpp` | Gravity, framing, stars, aurora and event scheduling |
+| `src/simulation/fireworks.cpp` | Firework shapes and trajectories |
+| `src/simulation/math.h` | Shared random and color helpers |
+| `src/simulation/scene.h` | Scene state and fixed frame buffers |
+| `src/renderer/` | D3D11 device, swap chain and drawing |
+| `shaders/glow.hlsl` | Light, aurora and nebula shading |
 
-## First scene
+The CPU samples the scene into fixed arrays. D3D11 draws curves and instanced glows with maximum and screen blending. The render loop targets 30 FPS, waits for frame deadlines and DXGI back pressure, and caps the render surface at 1920 × 1080. Rendering pauses when the window is minimized, the session is locked or the display turns off.
 
-Two layers of drifting northern lights vary continuously between 8% and 104% intensity. The background keeps 80 stars with independent positions, colors and lifetimes. Small stars live up to 345 seconds and large stars as little as 90 seconds. Each retiring star flares for four seconds and leaves an expanding cloud that fades over twenty seconds while a new star appears elsewhere.
-
-Scheduled fireworks begin after 3 to 17 seconds and recur every 12 to 46 seconds. Each lasts 8 to 20 seconds. Each comet independently triggers an extra burst when its heading changes by at least 80 degrees across two half-second intervals. The trigger rearms below 50 degrees, allowing simultaneous turns and consecutive distinct bends.
-Scheduled displays cycle through a seeded shuffle of nine styles. Turn bursts choose independently. The [PBS fireworks guide](https://www.pbs.org/a-capitol-fourth/fireworks-fun/firework-names/) illustrates several of the reference shapes.
-
-| Style | Motion |
-| --- | --- |
-| Peony | A spherical shell of colored points with no trails |
-| Chrysanthemum | Radiating spokes of fine sparks |
-| Willow | Long amber streamers that fall in a wide canopy |
-| Palm | A handful of thick arcing golden fronds |
-| Ring | A tilted circle with alternating bands of color |
-| Crossette | Each parent splits into four smaller stars |
-| Bouquet | Several independent miniature shells bloom in sequence |
-| Rockets | A staggered fan of accelerating colored trails with secondary bursts |
-| Fish | Short, weaving paths with scattered embers |
-
-The comets start with seeded random masses, positions and velocities. The simulation runs at 40% speed and evaluates three pairs 30 times per second using softened gravity and symplectic Euler integration. A comet leaving the viewport is immediately replaced with a fresh trail. Only the soft trails are drawn. Initial colors are spaced around a randomly rotated palette. Each trail uses overlapping radial glows weighted by path length, avoiding folded strip edges at sharp turns. Trails retain 36 seconds of motion and fade from a pale leading edge into a faint colored tip. The view tracks only the latest twenty seconds of paths and aims to fill 63% of the limiting screen dimension.
-
-Edit `src/simulation/scene.cpp` for scene timing, `src/simulation/math.h` for the shared palette and `src/simulation/fireworks.cpp` for burst styles. The CPU samples curves and particle instances into fixed arrays. The renderer submits up to four draws per scene frame. `shaders/glow.hlsl` shapes the light and allows the full SDR range for manual brightness control. Trails use screen blending in linear RGB so both colors contribute at crossings. Nebulae also use screen blending. The aurora and point lights use per-channel maximum blending. Frame-average luminance and illuminated area still need measurement.
-
-The prototype targets 30 FPS with a render surface capped at 1920 by 1080. It pauses on minimize, session lock and display-off notifications. Device loss currently exits with a diagnostic. External configuration, power profiles and automatic device recovery remain future work.
-
+The Release build has compiled successfully with MSVC and Ninja. Power consumption, average luminance and illuminated area remain unmeasured. Device loss currently exits with a diagnostic. Automatic recovery and external configuration are not implemented.
