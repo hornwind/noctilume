@@ -5,6 +5,7 @@
 #include <glow_particle.h>
 #include <glow_ps.h>
 #include <glow_aurora.h>
+#include <glow_nebula.h>
 
 Renderer::Renderer(HWND window) {
     Ptr<IDXGIFactory6> factory;
@@ -70,6 +71,7 @@ Renderer::Renderer(HWND window) {
     check(device->CreateBlendState(&bs,&trailBlend), L"Create trail blend state");
     check(device->CreatePixelShader(glow_ps,sizeof glow_ps,nullptr,&glow), L"Create glow shader");
     check(device->CreatePixelShader(glow_aurora,sizeof glow_aurora,nullptr,&aurora), L"Create aurora shader");
+    check(device->CreatePixelShader(glow_nebula,sizeof glow_nebula,nullptr,&nebula), L"Create nebula shader");
     setup(curves,glow_vs,sizeof glow_vs,sizeof(scene::Frame::curves),false);
     setup(lights,glow_particle,sizeof glow_particle,sizeof(scene::Frame::lights),true);
 }
@@ -139,9 +141,16 @@ void Renderer::draw(const scene::Frame* frame) {
                 context->OMSetBlendState(trailBlend.Get(),nullptr,~0u);
                 context->DrawInstanced(4,frame->trailSamples,0,0);
             }
-            if (frame->particles > frame->trailSamples) {
+            const UINT points = frame->particles - frame->nebulae;
+            if (frame->nebulae) {
+                context->OMSetBlendState(trailBlend.Get(),nullptr,~0u);
+                context->PSSetShader(nebula.Get(),nullptr,0);
+                context->DrawInstanced(4,frame->nebulae,0,points);
+                context->PSSetShader(glow.Get(),nullptr,0);
+            }
+            if (points > frame->trailSamples) {
                 context->OMSetBlendState(blend.Get(),nullptr,~0u);
-                context->DrawInstanced(4,frame->particles-frame->trailSamples,0,frame->trailSamples);
+                context->DrawInstanced(4,points-frame->trailSamples,0,frame->trailSamples);
             }
         }
     }

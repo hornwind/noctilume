@@ -22,13 +22,16 @@ struct Comet {
     float mass, hue;
     std::array<DirectX::XMFLOAT2, segments + 1> trail;
     unsigned head{}, count{};
+    bool turning{};
 };
 constexpr int curtainSegments = 320;
 constexpr int maxSamples = 6;
+constexpr int starCount = 80;
+constexpr int turnCapacity = 32;
 struct Frame {
     std::array<Vertex, 2 * (2 * (curtainSegments + 1) + 2)> curves;
-    std::array<Particle, cometCount * segments * maxSamples + 80 + 3 * 64> lights;
-    unsigned vertices = 0, particles = 0, trailSamples = 0;
+    std::array<Particle, cometCount * segments * maxSamples + 3 * starCount + (2 + turnCapacity) * 64> lights;
+    unsigned vertices = 0, particles = 0, trailSamples = 0, nebulae = 0;
 };
 
 class Scene {
@@ -42,11 +45,17 @@ class Scene {
     void reframe(float aspect, float response);
     void advance(double seconds, float aspect);
     void launch(Comet& body, float angle, float aspect, uint32_t key);
-    double changeAt{}, transitionStart{};
-    uint32_t composition{}, incoming{};
-    Burst older{}, previous{}, next{}, turn{};
-    DirectX::XMFLOAT2 turnCenter{};
-    void detectTurn(const Comet& c, float aspect);
+    Burst older{}, previous{}, next{};
+    struct Turn { Burst burst; DirectX::XMFLOAT2 center; };
+    std::array<Turn, turnCapacity> turns{};
+    unsigned turnIndex{};
+    void detectTurn(Comet& c, float aspect);
+    struct Star {
+        double born, lifetime;
+        uint32_t key, remnant;
+    };
+    std::array<Star, starCount> stars{};
+    void drawStars(Frame& frame, double seconds, float aspect, float brightness);
 public:
     explicit Scene(uint32_t initialSeed);
     void sample(Frame& frame, double seconds, float aspect, bool aurora,

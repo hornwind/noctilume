@@ -110,22 +110,28 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
 }
 }
 
-void Scene::detectTurn(const Comet& c, float aspect) {
+void Scene::detectTurn(Comet& c, float aspect) {
     constexpr unsigned window = 15;
     const double now = (ticks+1)/frequency;
-    if (c.count <= 2*window || (turn.start > 0 && now-turn.start < 10.)) return;
+    if (c.count <= 2*window) return;
     const auto mid = c.trail[(c.head+segments+1-window) % (segments+1)];
     const auto old = c.trail[(c.head+segments+1-2*window) % (segments+1)];
     const float ax = mid.x-old.x, ay = mid.y-old.y;
     const float bx = c.position.x-mid.x, by = c.position.y-mid.y;
     const float aa = ax*ax+ay*ay, bb = bx*bx+by*by;
-    // Compare two half-second displacements. Ignore nearly stationary jitter.
-    if (std::min(aa,bb)*zoom*zoom < .000025f ||
-        ax*bx+ay*by > .173648f*std::sqrt(aa*bb)) return;
+    // Trigger once above 80 degrees, then rearm below 50 degrees.
+    if (std::min(aa,bb)*zoom*zoom < .000025f) return;
+    const float cosine = (ax*bx+ay*by)/std::sqrt(aa*bb);
+    if (cosine > .642788f) c.turning = false;
+    if (c.turning || cosine > .173648f) return;
+    c.turning = true;
     const XMFLOAT2 center{(mid.x-focus.x)*zoom/aspect,(mid.y-focus.y)*zoom};
     if (std::abs(center.x) > 1 || std::abs(center.y) > 1) return;
-    turnCenter = center;
-    turn = {now,mix(seed ^ static_cast<uint32_t>(ticks))};
+    for (auto& event : turns) {
+        if (event.burst.start > 0 && now-event.burst.start < 8.) continue;
+        event = {{now,mix(seed + 5000u + turnIndex++)},center};
+        break;
+    }
 }
 void Scene::launch(Comet& c, float angle, float aspect, uint32_t key) {
     const float radius = (.36f + .24f*unit(key))*std::min(1.f,aspect);
@@ -135,6 +141,7 @@ void Scene::launch(Comet& c, float angle, float aspect, uint32_t key) {
     c.velocity = {speed*std::cos(heading),speed*std::sin(heading)};
     c.mass = .6f + 1.1f*unit(key+3);
     c.hue = 540.f*unit(key+4);
+    c.turning = false;
     c.head = 0;
     c.count = 1;
     c.trail[0] = c.position;
@@ -221,26 +228,74 @@ void Scene::advance(double seconds, float aspect) {
         }
         replaceEscaped();
         reframe(aspect,.016f);
-        for (const auto& c : comets) detectTurn(c,aspect);
+        for (auto& c : comets) detectTurn(c,aspect);
         ++ticks;
     }
 }
-void dust(Frame& f, double t, float aspect, uint32_t seed, float strength, double colorTime) {
-    const auto color = tint(colorTime + 90.);
-    for (unsigned i = 0; i < 80; ++i) {
-        const auto key = mix(seed + i);
-        const float depth = unit(key);
-        const double life = t / (110. + 95.*depth) + unit(key+1);
-        const float u = float(life - std::floor(life));
-        const auto cycle = mix(key + static_cast<uint32_t>(life));
-        const float x = 1.96f*unit(cycle) - .98f + .065f*std::sin(5*u + depth*6)/aspect;
-        const float y = 1.92f*unit(cycle+1) - .86f - .22f*u;
-        const float r = .005f + .010f*depth;
-        const float light = strength*(.0025f + .005f*depth)*fade(u*4)*fade((1-u)*4);
-        f.lights[f.particles++] = {{x,y}, {r/aspect,r}, dim(color,light*1.6f)};
-    }
+namespace {
+float starSize(uint32_t key) {
+    const float u = unit(key);
+    return u*u;
 }
 
+double lifetime(uint32_t key) {
+    return 345. - 255.*starSize(key);
+}
+
+XMFLOAT2 starPosition(uint32_t key) {
+    return {1.96f*unit(key+1)-.98f,1.96f*unit(key+2)-.98f};
+}
+
+XMFLOAT3 starlight(uint32_t key) {
+    constexpr XMFLOAT3 colors[] = {
+        {1.f,.31f,.13f}, {1.f,.62f,.32f}, {1.f,.87f,.62f},
+        {.89f,.94f,1.f}, {.52f,.74f,1.f}, {.36f,.51f,1.f}
+    };
+    return colors[mix(key+3)%std::size(colors)];
+}
+}
+
+void Scene::drawStars(Frame& f, double t, float aspect, float brightness) {
+    for (auto& star : stars) {
+        while (t >= star.born + star.lifetime) {
+            star.born += star.lifetime;
+            star.remnant = star.key;
+            star.key = mix(star.key+37);
+            star.lifetime = lifetime(star.key);
+        }
+        const float age = float(t-star.born);
+        const float size = starSize(star.key);
+        const float r = .005f + .015f*size;
+        const float light = brightness*(.003f + .008f*size)*fade(age/6.f);
+        f.lights[f.particles++] = {starPosition(star.key),{r/aspect,r},dim(starlight(star.key),light)};
+        if (age >= 4.f) continue;
+        // The retiring star remains visible through the rise of its flash.
+        const auto key = star.remnant;
+        const float oldSize = starSize(key);
+        const float flash = fade(age/.75f)*fade((4.f-age)/3.25f);
+        const float radius = .005f + .015f*oldSize + .075f*flash;
+        auto rgb = dim(starlight(key),(.003f + .008f*oldSize)*fade(1-age/4.f));
+        const float peak = (.028f + .04f*oldSize)*flash;
+        rgb.x += peak;
+        rgb.y += .91f*peak;
+        rgb.z += .83f*peak;
+        f.lights[f.particles++] = {starPosition(key),{radius/aspect,radius},dim(rgb,brightness)};
+    }
+
+    // One expanding, textured quad per remnant, batched after the point lights.
+    f.nebulae = 0;
+    for (const auto& star : stars) {
+        const float age = float(t-star.born);
+        if (age >= 20.f) continue;
+        const auto key = star.remnant;
+        const float u = age/20.f;
+        const float radius = .012f + (.18f + .19f*starSize(key))*u*(2-u);
+        const float light = brightness*.016f*fade(age/2.f)*fade(1-u);
+        const auto rgb = dim(tint(540.*unit(key+7)),light);
+        f.lights[f.particles++] = {starPosition(key),{radius/aspect,radius},rgb};
+        ++f.nebulae;
+    }
+}
 void bloom(Frame& f, double age, float aspect, uint32_t key, float brightness, double colorTime,
            const XMFLOAT2* origin = nullptr) {
     const float u = float(age / (12. + 18.*unit(key)));
@@ -292,35 +347,21 @@ void curtain(Frame& f, double t, float aspect, float strength, double colorTime,
         }
     });
 }
-constexpr uint32_t dustBit = 16;
+}
 
-uint32_t arrangement(uint32_t key) {
-    return mix(key) & dustBit;
-}
-}
 Scene::Scene(uint32_t initialSeed) : seed(initialSeed),
-    changeAt(8. + 10.*unit(seed+321)), composition(arrangement(seed+322)),
-    incoming(composition), next{3. + 14.*unit(seed+323), mix(seed)} {}
-
+    next{3. + 14.*unit(seed+323), mix(seed)} {
+    for (unsigned i = 0; i < starCount; ++i) {
+        auto& star = stars[i];
+        star.remnant = mix(seed+9000+i);
+        star.key = mix(star.remnant+37);
+        star.lifetime = lifetime(star.key);
+        star.born = -star.lifetime*unit(star.key+8);
+    }
+}
 void Scene::sample(Frame& f, double t, float aspect, bool aurora,
                    float brightness, double colorTime) {
     f.vertices = f.particles = 0;
-    // Keep scene changes independent of motion speed and frame rate.
-    while (t >= changeAt) {
-        transitionStart = changeAt;
-        composition = incoming;
-        const auto key = mix(seed ^ static_cast<uint32_t>(changeAt));
-        incoming = arrangement(key);
-
-        changeAt += 14. + 18.*unit(key+2);
-    }
-    const float transition = fade(float((t - transitionStart) / 5.));
-    const auto weight = [&](uint32_t bit) {
-        const float from = (composition & bit) ? 1.f : 0.f;
-        const float to = (incoming & bit) ? 1.f : 0.f;
-        return std::lerp(from, to, transition);
-    };
-
     const double motion = 1.5*t;
     advance(t,aspect);
     for (const auto& c : comets) drawComet(f,c,aspect,brightness,colorTime,focus,zoom);
@@ -331,11 +372,11 @@ void Scene::sample(Frame& f, double t, float aspect, bool aurora,
                                               + .16*std::sin(.147*phase + 1.3));
     for (int layer = 0; layer < 2; ++layer)
         curtain(f, motion + 180.*unit(seed+324), aspect, brightness*sky, colorTime, layer);
-    const float dustStrength = weight(dustBit);
-    if (dustStrength > 0) dust(f,motion,aspect,seed,dustStrength*brightness,colorTime);
-
-    if (turn.start > 0) bloom(f,3.75*(t-turn.start),aspect,turn.key,brightness,colorTime,&turnCenter);
-
+    for (const auto& event : turns) {
+        const double age = t-event.burst.start;
+        if (event.burst.start > 0 && age < 8.)
+            bloom(f,3.75*age,aspect,event.burst.key,brightness,colorTime,&event.center);
+    }
     // At most two scheduled bursts can overlap with a 20 s maximum life and 12 s minimum gap.
     while (t >= next.start) {
         older = previous;
@@ -344,5 +385,6 @@ void Scene::sample(Frame& f, double t, float aspect, bool aurora,
     }
     if (older.start > 0) bloom(f,1.5*(t-older.start),aspect,older.key,brightness,colorTime);
     if (previous.start > 0) bloom(f,1.5*(t-previous.start),aspect,previous.key,brightness,colorTime);
+    drawStars(f,t,aspect,brightness);
 }
 }

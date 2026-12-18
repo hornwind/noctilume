@@ -25,13 +25,15 @@ Use **Up / Down** to brighten or dim all effects. The default is 8x the original
 
 ## First scene
 
-Each launch opens with two layers of drifting northern lights, with three gravitationally interacting comets and randomized dust. The aurora varies continuously between 8% and 104% intensity. Dust visibility changes independently with five-second fades. Fireworks run independently, starting after 3 to 17 seconds and recurring at intervals of 12 to 46 seconds. Each scheduled burst lasts 8 to 20 seconds. A heading change of at least 80 degrees across two half-second intervals can trigger an extra burst at the bend, with a ten-second cooldown.
+Two layers of drifting northern lights vary continuously between 8% and 104% intensity. The background keeps 80 stars with independent positions, colors and lifetimes. Small stars live up to 345 seconds and large stars as little as 90 seconds. Each retiring star flares for four seconds and leaves an expanding cloud that fades over twenty seconds while a new star appears elsewhere.
 
+Scheduled fireworks begin after 3 to 17 seconds and recur every 12 to 46 seconds. Each lasts 8 to 20 seconds. Each comet independently triggers an extra burst when its heading changes by at least 80 degrees across two half-second intervals. The trigger rearms below 50 degrees, allowing simultaneous turns and consecutive distinct bends.
 The comets start with seeded random masses, positions and velocities. The simulation runs at 40% speed and evaluates three pairs 30 times per second using softened gravity and symplectic Euler integration. A comet leaving the viewport is immediately replaced with a fresh trail. Only the soft trails are drawn. Initial colors are spaced around a randomly rotated palette. Each trail uses overlapping radial glows weighted by path length, avoiding folded strip edges at sharp turns. The view tracks twenty seconds of paths and aims to fill 63% of the limiting screen dimension.
 
-Edit `src/simulation/scene.cpp` for trajectories, palette and timing. The CPU samples curves and particle instances into fixed arrays. The renderer submits up to three draws per scene frame. `shaders/glow.hlsl` shapes the light and allows the full SDR range for manual brightness control. Trails use screen blending in linear RGB so both colors contribute at crossings. The aurora and particles use per-channel maximum blending. Frame-average luminance and illuminated area still need measurement.
+Edit `src/simulation/scene.cpp` for trajectories, palette and timing. The CPU samples curves and particle instances into fixed arrays. The renderer submits up to four draws per scene frame. `shaders/glow.hlsl` shapes the light and allows the full SDR range for manual brightness control. Trails use screen blending in linear RGB so both colors contribute at crossings. Nebulae also use screen blending. The aurora and point lights use per-channel maximum blending. Frame-average luminance and illuminated area still need measurement.
 
 The prototype targets 30 FPS with a render surface capped at 1920 by 1080. It pauses on minimize, session lock and display-off notifications. Device loss currently exits with a diagnostic. External configuration, power profiles and automatic device recovery remain future work.
+
 
 
 

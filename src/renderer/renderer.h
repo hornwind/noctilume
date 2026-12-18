@@ -18,7 +18,7 @@ class Renderer {
     Ptr<ID3D11RenderTargetView> target;
     Ptr<ID3D11RasterizerState> raster;
     Ptr<ID3D11BlendState> blend, trailBlend;
-    Ptr<ID3D11PixelShader> glow, aurora;
+    Ptr<ID3D11PixelShader> glow, aurora, nebula;
     struct Batch {
         Ptr<ID3D11VertexShader> shader;
         Ptr<ID3D11InputLayout> layout;
@@ -33,4 +33,5 @@ public:
     HANDLE latency() const { return chain->GetFrameLatencyWaitableObject(); }
     void draw(const scene::Frame* frame);
 };
+
 
