@@ -76,9 +76,9 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
 }
 }
 
-void Scene::detectTurn(Comet& c, float aspect) {
+void Scene::detectTurn(Comet& c, float aspect, double now) {
     constexpr unsigned window = 15;
-    const double now = (ticks+1)/frequency;
+
     if (c.count <= 2*window) return;
     const auto mid = c.trail[(c.head+segments+1-window) % (segments+1)];
     const auto old = c.trail[(c.head+segments+1-2*window) % (segments+1)];
@@ -133,7 +133,7 @@ void Scene::reframe(float aspect, float response) {
     zoom = std::lerp(zoom,target,response);
 }
 
-void Scene::advance(double seconds, float aspect) {
+void Scene::advance(double seconds, float aspect, double fireworkTime) {
     if (!comets.front().count) {
         const float phase = DirectX::XM_2PI*unit(seed+711);
         // Rotate the starting palette as a group, with independent jitter per trail.
@@ -194,7 +194,7 @@ void Scene::advance(double seconds, float aspect) {
         }
         replaceEscaped();
         reframe(aspect,.016f);
-        for (auto& c : comets) detectTurn(c,aspect);
+        for (auto& c : comets) detectTurn(c,aspect,fireworkTime);
         ++ticks;
     }
 }
@@ -310,21 +310,22 @@ Scene::Scene(uint32_t initialSeed) : seed(initialSeed),
         star.born = -star.lifetime*unit(star.key+8);
     }
 }
-void Scene::sample(Frame& f, double t, float aspect, const Effects& effects,
+void Scene::sample(Frame& f, float aspect, const Effects& effects,
                    float brightness, double colorTime) {
     f.vertices = f.particles = f.nebulae = 0;
-    advance(t,aspect);
-    if (effects.comets) {
-        for (const auto& c : comets) drawComet(f,c,aspect,brightness,colorTime,focus,zoom);
+    const double t = effects.fireworks.seconds;
+    advance(effects.comets.seconds,aspect,t);
+    if (effects.comets.enabled) {
+        for (const auto& c : comets) drawComet(f,c,aspect,brightness*effects.comets.gain,colorTime,focus,zoom);
     }
     f.trailSamples = f.particles;
-    if (effects.aurora) {
+    if (effects.aurora.enabled) {
         const double offset = 180.*unit(seed+324);
-        const double phase = t + offset;
+        const double phase = effects.aurora.seconds + offset;
         const float sky = effects.fullAurora ? 1.f : float(.56 + .32*std::sin(.083*phase)
                                                         + .16*std::sin(.147*phase + 1.3));
         for (int layer = 0; layer < 2; ++layer)
-            curtain(f,1.5*t+offset,aspect,brightness*sky,colorTime,layer);
+            curtain(f,1.5*effects.aurora.seconds+offset,aspect,brightness*effects.aurora.gain*sky,colorTime,layer);
     }
 
     // Keep scheduled events on the same timeline while hidden.
@@ -334,20 +335,21 @@ void Scene::sample(Frame& f, double t, float aspect, const Effects& effects,
         previous = next;
         next = {previous.start + 12. + 34.*unit(previous.key+100), mix(previous.key+1)};
     }
-    if (effects.fireworks) {
+    if (effects.fireworks.enabled) {
+        const float light = brightness*effects.fireworks.gain;
         for (const auto& event : turns) {
             const double age = t-event.burst.start;
             if (event.burst.start > 0 && age < 8.)
-                firework(f,3.75*age,aspect,event.burst.key,brightness,colorTime,
+                firework(f,3.75*age,aspect,event.burst.key,light,colorTime,
                          mix(event.burst.key+93)%fireworkStyles,&event.center);
         }
         if (older.start > 0)
-            firework(f,1.5*(t-older.start),aspect,older.key,brightness,colorTime,
+            firework(f,1.5*(t-older.start),aspect,older.key,light,colorTime,
                      order[(scheduledIndex+fireworkStyles-1)%fireworkStyles]);
         if (previous.start > 0)
-            firework(f,1.5*(t-previous.start),aspect,previous.key,brightness,colorTime,
+            firework(f,1.5*(t-previous.start),aspect,previous.key,light,colorTime,
                      order[scheduledIndex]);
     }
-    if (effects.stars) drawStars(f,t,aspect,brightness);
+    if (effects.stars.enabled) drawStars(f,effects.stars.seconds,aspect,brightness*effects.stars.gain);
 }
 }

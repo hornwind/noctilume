@@ -16,6 +16,8 @@ The executable includes the compiled shaders and static C++ runtime. Run without
 
 Press **C** for comets, **S** for stars and supernovae, **A** for the aurora, and **F** for all fireworks. Each key toggles its effect independently. All four start enabled. Hidden effects stay on the same timeline.
 
+Tap an effect key to toggle it on release. Hold it and use **Up / Down** to adjust its brightness (1/16x to 16x), or **Right / Left** to adjust its animation speed (1/8x to 8x). For example, **F + Right** speeds up fireworks and their schedule. Release the letter without toggling after an adjustment. **R** restores all four effects, their default speeds and brightness, and global brightness and palette speed without restarting the scene.
+
 Use **Up / Down** to brighten or dim all effects. The default is approximately 4.76x the original linear intensity, adjustable from 0.125x to 64x in quarter stops. **Right / Left** speeds up or slows down the palette from 0.125x to 16x without changing motion or event timing. At 1x each palette transition takes 60 seconds. Settings reset on launch.
 
 | Option | Behavior |
@@ -49,3 +51,4 @@ The comets start with seeded random masses, positions and velocities. The simula
 Edit `src/simulation/scene.cpp` for scene timing, `src/simulation/math.h` for the shared palette and `src/simulation/fireworks.cpp` for burst styles. The CPU samples curves and particle instances into fixed arrays. The renderer submits up to four draws per scene frame. `shaders/glow.hlsl` shapes the light and allows the full SDR range for manual brightness control. Trails use screen blending in linear RGB so both colors contribute at crossings. Nebulae also use screen blending. The aurora and point lights use per-channel maximum blending. Frame-average luminance and illuminated area still need measurement.
 
 The prototype targets 30 FPS with a render surface capped at 1920 by 1080. It pauses on minimize, session lock and display-off notifications. Device loss currently exits with a diagnostic. External configuration, power profiles and automatic device recovery remain future work.
+

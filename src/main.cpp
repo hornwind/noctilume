@@ -11,12 +11,49 @@ namespace {
 struct State {
     bool windowed{}, black{}, locked{}, displayOff{}, minimized{};
     scene::Effects effects;
-    int exposure = 9, colorRate = 0;
+    static constexpr int defaultExposure = 9;
+    int exposure = defaultExposure, colorRate = 0;
+    WPARAM held = 0;
+    bool adjusted = false;
+    WPARAM arrowOwner[4]{};
     bool resized = true, resetClock = true;
     UINT width{}, height{};
     uint32_t seed = GetTickCount();
     bool paused() const { return locked || displayOff || minimized || !width || !height; }
 } state;
+
+scene::Effect* effectFor(WPARAM key) {
+    switch (key) {
+    case 'C': return &state.effects.comets;
+    case 'S': return &state.effects.stars;
+    case 'A': return &state.effects.aurora;
+    case 'F': return &state.effects.fireworks;
+    default: return nullptr;
+    }
+}
+
+void resetControls() {
+    state.exposure = State::defaultExposure;
+    state.colorRate = 0;
+    state.held = 0;
+    for (auto key : {'C','S','A','F'}) {
+        auto& effect = *effectFor(key);
+        effect.enabled = true;
+        effect.exposure = effect.speed = 0;
+    }
+}
+
+void adjust(WPARAM arrow) {
+    auto* effect = effectFor(state.held);
+    if (effect) state.adjusted = true;
+    if (arrow == VK_UP || arrow == VK_DOWN) {
+        auto& level = effect ? effect->exposure : state.exposure;
+        level = std::clamp(level + (arrow == VK_UP ? 1 : -1), effect ? -16 : -12, effect ? 16 : 24);
+    } else {
+        auto& rate = effect ? effect->speed : state.colorRate;
+        rate = std::clamp(rate + (arrow == VK_RIGHT ? 1 : -1), effect ? -12 : -6, effect ? 12 : 8);
+    }
+}
 
 void options() {
     int count = 0;
@@ -42,21 +79,31 @@ RECT monitorRect(HWND hwnd) {
 LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_KEYDOWN:
-        switch (w) {
-        case 'C': case 'S': case 'A': case 'F':
-            if (l & (1L << 30)) break; // Ignore auto-repeat for toggles only.
-            if (w == 'C') state.effects.comets = !state.effects.comets;
-            if (w == 'S') state.effects.stars = !state.effects.stars;
-            if (w == 'A') state.effects.aurora = !state.effects.aurora;
-            if (w == 'F') state.effects.fireworks = !state.effects.fireworks;
-            break;
-        case VK_ESCAPE: PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
-        case VK_UP: state.exposure = std::min(24, state.exposure + 1); break;
-        case VK_DOWN: state.exposure = std::max(-12, state.exposure - 1); break;
-        case VK_RIGHT: state.colorRate = std::min(8, state.colorRate + 1); break;
-        case VK_LEFT: state.colorRate = std::max(-6, state.colorRate - 1); break;
+        if (effectFor(w)) {
+            if (!(l & (1L << 30))) {
+                state.held = w;
+                state.adjusted = false;
+            }
+        } else if (w == 'R') {
+            if (!(l & (1L << 30))) resetControls();
+        } else if (w == VK_ESCAPE) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        } else if (w >= VK_LEFT && w <= VK_DOWN) {
+            // Releasing the letter first must not redirect key repeats to global controls.
+            auto& owner = state.arrowOwner[w - VK_LEFT];
+            if (!(l & (1L << 30))) owner = state.held;
+            if (owner == state.held) adjust(w);
         }
-
+        return 0;
+    case WM_KEYUP:
+        if (state.held == w && state.held) {
+            auto& effect = *effectFor(w);
+            if (!state.adjusted) effect.enabled = !effect.enabled;
+            state.held = 0;
+        }
+        return 0;
+    case WM_KILLFOCUS:
+        state.held = 0;
         return 0;
     case WM_SETCURSOR:
         if (!state.windowed) { SetCursor(nullptr); return TRUE; }
@@ -111,7 +158,7 @@ void run(HWND hwnd) {
     static scene::Frame frame; // Fixed particle pool exceeds the default thread stack.
     auto last = Clock::now(), deadline = last, report = last;
     unsigned frames = 0;
-    double elapsed = 0, colorTime = 0;
+    double colorTime = 0;
     float brightness = std::exp2(state.exposure * .25f);
     bool due = true;
     ShowWindow(hwnd,SW_SHOW);
@@ -147,13 +194,18 @@ void run(HWND hwnd) {
         const auto now = Clock::now();
         const auto delta = now-last;
         const double dt = delta < milliseconds(250) ? duration<double>(delta).count() : 0.;
-        elapsed += dt;
+        const float smoothing = float(1. - std::exp(-dt * 8.));
+        for (auto key : {'C','S','A','F'}) {
+            auto& effect = *effectFor(key);
+            effect.seconds += dt * std::exp2(effect.speed * .25);
+            effect.gain = std::lerp(effect.gain, std::exp2(effect.exposure * .25f), smoothing);
+        }
         const double rate = std::exp2(state.colorRate * .5);
         colorTime += dt * 1.5 * rate;
         const float target = std::exp2(state.exposure * .25f);
-        brightness = std::lerp(brightness, target, float(1. - std::exp(-dt * 8.)));
+        brightness = std::lerp(brightness, target, smoothing);
         last = now;
-        if (!state.black) simulation.sample(frame,elapsed,float(state.width)/state.height,
+        if (!state.black) simulation.sample(frame,float(state.width)/state.height,
                                             state.effects,brightness,colorTime);
         renderer.draw(state.black ? nullptr : &frame);
         ++frames;
