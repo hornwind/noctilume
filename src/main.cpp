@@ -100,7 +100,7 @@ void run(HWND hwnd) {
     Handle ready{renderer.latency()}, timer{CreateWaitableTimerW(nullptr,FALSE,nullptr)};
     if (!ready.value || !timer.value) throw Failure{E_FAIL,L"Create frame wait handles"};
     scene::Scene simulation(state.seed);
-    scene::Frame frame;
+    static scene::Frame frame; // Fixed particle pool exceeds the default thread stack.
     auto last = Clock::now(), deadline = last, report = last;
     unsigned frames = 0;
     double elapsed = 0, colorTime = 0;
@@ -201,6 +201,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         return 1;
     }
 }
+
 
 
 

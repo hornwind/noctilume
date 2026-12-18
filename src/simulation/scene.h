@@ -28,11 +28,16 @@ constexpr int curtainSegments = 320;
 constexpr int maxSamples = 6;
 constexpr int starCount = 80;
 constexpr int turnCapacity = 32;
+constexpr int sparksPerBurst = 768;
+constexpr unsigned fireworkStyles = 9;
 struct Frame {
     std::array<Vertex, 2 * (2 * (curtainSegments + 1) + 2)> curves;
-    std::array<Particle, cometCount * segments * maxSamples + 3 * starCount + (2 + turnCapacity) * 64> lights;
+    std::array<Particle, cometCount * segments * maxSamples + 3 * starCount + (2 + turnCapacity) * sparksPerBurst> lights;
     unsigned vertices = 0, particles = 0, trailSamples = 0, nebulae = 0;
 };
+
+void firework(Frame& frame, double age, float aspect, uint32_t key, float brightness,
+              double colorTime, unsigned styleIndex, const DirectX::XMFLOAT2* origin = nullptr);
 
 class Scene {
     struct Burst { double start; uint32_t key; };
@@ -48,7 +53,8 @@ class Scene {
     Burst older{}, previous{}, next{};
     struct Turn { Burst burst; DirectX::XMFLOAT2 center; };
     std::array<Turn, turnCapacity> turns{};
-    unsigned turnIndex{};
+    unsigned turnIndex{}, scheduledIndex{};
+    std::array<unsigned, fireworkStyles> order{};
     void detectTurn(Comet& c, float aspect);
     struct Star {
         double born, lifetime;

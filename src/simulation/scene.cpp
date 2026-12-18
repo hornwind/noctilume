@@ -1,53 +1,10 @@
 #include "scene.h"
+#include "math.h"
 #include <algorithm>
 #include <cmath>
 
 namespace scene {
 namespace {
-using DirectX::XMFLOAT3;
-
-float fade(float x) {
-    x = std::clamp(x, 0.f, 1.f);
-    return x * x * x * (10.f + x * (6.f * x - 15.f));
-}
-
-XMFLOAT3 tint(double seconds) {
-    // Interpolate in OKLab before converting to linear sRGB.
-    constexpr XMFLOAT3 palette[] = {
-        {0.72f,-0.103f,-0.023f}, {0.60f,-0.028f,-0.144f},
-        {0.59f, 0.091f,-0.139f}, {0.74f, 0.077f,-0.080f},
-        {0.70f, 0.111f, 0.006f}, {0.67f,-0.018f,-0.092f}
-    };
-    constexpr auto count = std::size(palette);
-    const double phase = std::fmod(seconds / 90., double(count));
-    const auto i = static_cast<size_t>(phase);
-    const auto lab = DirectX::XMVectorLerp(DirectX::XMLoadFloat3(&palette[i]),
-        DirectX::XMLoadFloat3(&palette[(i + 1) % count]), fade(float(phase - double(i))));
-    XMFLOAT3 c;
-    DirectX::XMStoreFloat3(&c, lab);
-    const auto cube = [](float x) { return x * x * x; };
-    const float l = cube(c.x + .396338f*c.y + .215804f*c.z);
-    const float m = cube(c.x - .105561f*c.y - .063854f*c.z);
-    const float s = cube(c.x - .089484f*c.y - 1.291486f*c.z);
-    return {4.076742f*l - 3.307712f*m + .230970f*s,
-           -1.268438f*l + 2.609757f*m - .341319f*s,
-           -.004196f*l - .703419f*m + 1.707615f*s};
-}
-}
-
-namespace {
-uint32_t mix(uint32_t x) {
-    x ^= x >> 16;
-    x *= 0x7feb352du;
-    x ^= x >> 15;
-    x *= 0x846ca68bu;
-    return x ^ (x >> 16);
-}
-
-float unit(uint32_t key) { return float(mix(key) >> 8) * 0x1p-24f; }
-
-XMFLOAT3 dim(XMFLOAT3 rgb, float k) { return {rgb.x*k, rgb.y*k, rgb.z*k}; }
-
 // Duplicate the adjoining endpoints so separate strips share a draw call.
 template<class Generate>
 void append(Frame& f, Generate generate) {
@@ -296,26 +253,6 @@ void Scene::drawStars(Frame& f, double t, float aspect, float brightness) {
         ++f.nebulae;
     }
 }
-void bloom(Frame& f, double age, float aspect, uint32_t key, float brightness, double colorTime,
-           const XMFLOAT2* origin = nullptr) {
-    const float u = float(age / (12. + 18.*unit(key)));
-    if (u <= 0 || u >= 1) return;
-    const unsigned count = 16 + mix(key+1)%49;
-    const float x = origin ? origin->x : 1.3f*unit(key+2) - .65f;
-    const float y = origin ? origin->y : unit(key+3) - .5f;
-    const auto color = dim(tint(colorTime + 540.*unit(key+4)),brightness);
-    const float envelope = fade(u*5)*fade((1-u)*1.4f);
-    for (unsigned i = 0; i < count; ++i) {
-        const float variation = unit(key+5+i);
-        const float a = 2.399963f*i + 6.f*unit(key+6) + (.2f + .4f*variation)*u;
-        const float distance = (.15f + .34f*variation)*u*(2-u);
-        const float r = .011f + .014f*variation;
-        f.lights[f.particles++] = {{x + distance*std::cos(a)/aspect,
-            y + distance*std::sin(a) - .09f*u*u}, {r/aspect,r},
-            dim(color,.064f*envelope*(.45f + .55f*variation))};
-    }
-}
-
 namespace {
 // Two sheets at different depths. The lower edge doubles back in places,
 // while the rays lean towards a common point above the viewer.
@@ -351,6 +288,11 @@ void curtain(Frame& f, double t, float aspect, float strength, double colorTime,
 
 Scene::Scene(uint32_t initialSeed) : seed(initialSeed),
     next{3. + 14.*unit(seed+323), mix(seed)} {
+    // A seeded shuffle gives every scheduled style a turn before repeating.
+    for (unsigned i = 0; i < fireworkStyles; ++i) {
+        order[i] = i;
+        std::swap(order[i],order[mix(seed+12000+i)%(i+1)]);
+    }
     for (unsigned i = 0; i < starCount; ++i) {
         auto& star = stars[i];
         star.remnant = mix(seed+9000+i);
@@ -375,16 +317,20 @@ void Scene::sample(Frame& f, double t, float aspect, bool aurora,
     for (const auto& event : turns) {
         const double age = t-event.burst.start;
         if (event.burst.start > 0 && age < 8.)
-            bloom(f,3.75*age,aspect,event.burst.key,brightness,colorTime,&event.center);
+            firework(f,3.75*age,aspect,event.burst.key,brightness,colorTime,
+                     mix(event.burst.key+93)%fireworkStyles,&event.center);
     }
     // At most two scheduled bursts can overlap with a 20 s maximum life and 12 s minimum gap.
     while (t >= next.start) {
+        scheduledIndex = (scheduledIndex+1)%fireworkStyles;
         older = previous;
         previous = next;
         next = {previous.start + 12. + 34.*unit(previous.key+100), mix(previous.key+1)};
     }
-    if (older.start > 0) bloom(f,1.5*(t-older.start),aspect,older.key,brightness,colorTime);
-    if (previous.start > 0) bloom(f,1.5*(t-previous.start),aspect,previous.key,brightness,colorTime);
+    if (older.start > 0) firework(f,1.5*(t-older.start),aspect,older.key,brightness,colorTime,
+                                   order[(scheduledIndex+fireworkStyles-1)%fireworkStyles]);
+    if (previous.start > 0) firework(f,1.5*(t-previous.start),aspect,previous.key,brightness,colorTime,
+                                      order[scheduledIndex]);
     drawStars(f,t,aspect,brightness);
 }
 }

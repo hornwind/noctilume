@@ -5,7 +5,7 @@ if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 find_program(FXC fxc HINTS "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64" REQUIRED)
-add_executable(Noctilume WIN32 src/main.cpp src/renderer/renderer.cpp src/simulation/scene.cpp)
+add_executable(Noctilume WIN32 src/main.cpp src/renderer/renderer.cpp src/simulation/scene.cpp src/simulation/fireworks.cpp)
 foreach(stage IN ITEMS vs particle ps aurora nebula)
     set(profile vs_5_0)
     if(stage STREQUAL "ps" OR stage STREQUAL "aurora" OR stage STREQUAL "nebula")
@@ -25,6 +25,7 @@ set_property(TARGET Noctilume PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CO
 target_compile_options(Noctilume PRIVATE /W4 /permissive- /utf-8 "$<$<CONFIG:Release>:/O2;/GL;/arch:AVX2>")
 target_link_options(Noctilume PRIVATE "$<$<CONFIG:Release>:/LTCG;/OPT:REF;/OPT:ICF>")
 target_link_libraries(Noctilume PRIVATE d3d11 dxgi dxcore wtsapi32 uuid shell32)
+
 
 
 
