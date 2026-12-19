@@ -21,6 +21,7 @@ void append(Frame& f, Generate generate) {
 using DirectX::XMFLOAT2;
 constexpr double frequency = 30.;
 constexpr float gravity = .024f;
+constexpr float trailFadeRate = 1.4f;
 // Keep light groups gravitationally bound more often without raising peak pull.
 constexpr float minMass = .60f, maxMass = 3.25f;
 
@@ -136,21 +137,20 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
     const float mass = (c.mass-minMass)/(maxMass-minMass);
     const float size = (.024f + .048f*mass)*(.55f + .45f*limit/segments);
     const float gain = brightness * c.luminosity * fade(c.count / 54.f);
-    // Faster bodies already cover more distance per tick. Saturate the extra
-    // history so a fast encounter stays within the per-comet sample budget.
-    const float speed = std::sqrt(c.velocity.x*c.velocity.x + c.velocity.y*c.velocity.y);
-    const float fraction = .24f + .68f*speed/(speed+.18f) + .08f*mass;
-    const unsigned tail = std::clamp(unsigned(limit*fraction),1u,limit);
-    const unsigned count = std::min(c.count,tail+1);
+    const unsigned count = std::min(c.count,limit+1);
+    const float invLimit = 1.f/limit;
 
     const auto point = [&](unsigned age) {
         return c.trail[(c.head + segments + 1 - age) % (segments + 1)];
     };
     // Integrate round glow kernels along the path. A reversal has no strip
     // normal to flip. Weight by arc length so slow points do not pile up.
-    float distance = 0.f;
-    for (unsigned i = 0; i+1 < count;) {
+    // Sum elapsed fade time backwards. Every older point includes the same
+    // recent steps, so a change of speed cannot revive or split the trail.
+    float distance = 0.f, elapsed = 0.f;
+    for (unsigned i = 0; i+1 < count && elapsed < 1.f;) {
         const auto a = point(i);
+        const float startAge = elapsed;
         unsigned end = i;
         float length = 0.f;
         // Combine nearby samples, stopping before a tight bend or a long gap.
@@ -160,10 +160,11 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
             const float step = zoom*std::sqrt(dx*dx + dy*dy);
             if (end > i && length + step > .10f*size) break;
             length += step;
+            elapsed += c.fadeStep[(c.head + segments + 1 - end) % (segments + 1)]*invLimit;
             ++end;
-        } while (end+1 < count && end-i < 6);
+        } while (elapsed < 1.f && end+1 < count && end-i < 6);
         const auto b = point(end);
-        const float age = .5f*(i+end)/tail;
+        const float age = .5f*(startAge + std::min(elapsed,1.f));
         const float tip = fade((distance + .5f*length)/(1.6f*size));
         const float radius = size*(1.f - .42f*age)*(.58f + .42f*tip);
         // A short soft leading edge, then continuous falloff to zero at the end.
@@ -318,6 +319,10 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
             c.head = (c.head+1) % (segments+1);
             c.count = std::min(c.count+1,unsigned(segments+1));
             c.trail[c.head] = c.position;
+            // This tick advances the fade clock for the entire existing trail.
+            const float speed = std::sqrt(c.velocity.x*c.velocity.x + c.velocity.y*c.velocity.y);
+            const float mass = (c.mass-minMass)/(maxMass-minMass);
+            c.fadeStep[c.head] = trailFadeRate/(.24f + .68f*speed/(speed+.18f) + .08f*mass);
         }
         if (cometCount == 1) {
             ++ticks;

@@ -26,6 +26,7 @@ struct Comet {
     DirectX::XMFLOAT2 position, velocity;
     float mass, hue, luminosity;
     std::array<DirectX::XMFLOAT2, segments + 1> trail;
+    std::array<float, segments + 1> fadeStep;
     unsigned head{}, count{};
     bool turning{};
 };

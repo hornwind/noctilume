@@ -73,7 +73,7 @@ The primary display uses the supplied seed. Each additional display derives a di
 
 ## Visual tour
 
-A lone comet drifts across a fixed view. With multiple comets, the camera follows the visible group with limited zoom-out. Heavier comets shine brighter and have thicker heads and tails. Tail length depends mainly on current speed, with a smaller contribution from mass. A comet is replaced only after its entire glow leaves the screen and its velocity points along a path that misses the view. Returning comets keep their trajectories and trails.
+A lone comet drifts across a fixed view. With multiple comets, the camera follows the visible group with limited zoom-out. Heavier comets shine brighter and have thicker heads and tails. As a comet speeds up, its entire trail fades more slowly. When it slows down, the trail fades faster. A comet is replaced only after its entire glow leaves the screen and its velocity points along a path that misses the view. Returning comets keep their trajectories and trails.
 
 The Barnes-Hut algorithm calculates nearby attractions individually and treats each distant group as a single body at its center of mass. Gravity follows the inverse-square law outside a small core. Inside the core, acceleration falls linearly toward zero to keep close encounters stable. Larger groups share a fixed budget of trail segments, so individual trails shorten as the count rises.
 
