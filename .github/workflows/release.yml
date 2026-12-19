@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag and extract release notes
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release commit must be on main' }
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Expected vMAJOR.MINOR.PATCH'
+          }
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $sections = (Get-Content CHANGELOG.md -Raw) -split '(?m)^## '
+          $notes = @($sections | Where-Object { $_.StartsWith("[$version] ") })
+          if ($notes.Count -ne 1) { throw "Expected one changelog section for $version" }
+          $body = ($notes[0] -replace '^[^\n]*', '').Trim()
+          if (!$body) { throw 'Empty release notes' }
+          Set-Content release-notes.md $body -Encoding utf8
+
+      - name: Build Windows x64 Release
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build build
+
+      - name: Publish executable and SHA-256 checksum
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $exe = "Noctilume-$tag-win-x64.exe"
+          Copy-Item build/Noctilume.exe $exe
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content SHA256SUMS.txt "$hash  $exe" -Encoding ascii
+          gh release create $tag $exe SHA256SUMS.txt --verify-tag --title "Noctilume $tag" --notes-file release-notes.md

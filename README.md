@@ -103,6 +103,14 @@ build\Noctilume.exe
 
 CMake compiles the HLSL shaders with FXC and embeds them in `build\Noctilume.exe`.
 
+## Releases
+
+Add a nonempty `## [X.Y.Z] - YYYY-MM-DD` section to [CHANGELOG.md](CHANGELOG.md)
+and push the release commit to `main`. Tag that commit `vX.Y.Z` and push the tag.
+GitHub Actions checks that the commit belongs to `main`, builds on a hosted
+Windows runner and publishes the executable and `SHA256SUMS.txt` immediately.
+The matching changelog section becomes the release description.
+
 ## Source guide
 
 | Location | Responsibility |
