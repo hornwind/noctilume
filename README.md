@@ -75,6 +75,8 @@ The primary display uses the supplied seed. Each additional display derives a di
 
 A lone comet drifts across a fixed view. With multiple comets, the camera follows the visible group with limited zoom-out. Heavier comets shine brighter and have thicker heads and tails. As a comet speeds up, its entire trail fades more slowly. When it slows down, the trail fades faster. A comet is replaced only after its entire glow leaves the screen and its velocity points along a path that misses the view. Returning comets keep their trajectories and trails.
 
+Comets start evenly spaced around the OKLCH color wheel. Each added or replacement comet takes the midpoint of the widest gap between the remaining hues. The whole palette rotates together so the colors stay separated.
+
 The Barnes-Hut algorithm calculates nearby attractions individually and treats each distant group as a single body at its center of mass. Gravity follows the inverse-square law outside a small core. Inside the core, acceleration falls linearly toward zero to keep close encounters stable. Larger groups share a fixed budget of trail segments, so individual trails shorten as the count rises.
 
 Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Two aurora curtains drift independently. Waves of light travel along their folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.

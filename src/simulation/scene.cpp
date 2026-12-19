@@ -129,11 +129,38 @@ bool headingIntoView(const Comet& c, XMFLOAT2 focus, float zoom, float aspect) {
            clip(c.position.y-focus.y,c.velocity.y,1.f/zoom);
 }
 
-void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double colorTime,
+// At constant OKLCH lightness and chroma, the widest gap's midpoint
+// maximizes the distance to the nearest occupied hue, even across zero.
+float chooseHue(std::span<const Comet> existing, const Comet& body, uint32_t key) {
+    std::array<float,maxComets> hues;
+    unsigned n = 0;
+    for (const auto& other : existing)
+        if (&other != &body) hues[n++] = other.hue;
+    if (!n) return unit(key);
+    std::sort(hues.begin(),hues.begin()+n);
+    float best = -1.f, midpoint = 0.f;
+    const unsigned start = mix(key)%n;
+    for (unsigned j = 0; j < n; ++j) {
+        const unsigned i = (start+j)%n;
+        const float gap = (i+1 == n ? hues[0]+1.f : hues[i+1])-hues[i];
+        if (gap > best + 1.e-6f) {
+            best = gap;
+            midpoint = hues[i] + .5f*gap;
+        }
+    }
+    return midpoint - std::floor(midpoint);
+}
+
+XMFLOAT3 cometTint(float hue) {
+    const float angle = DirectX::XM_2PI*hue;
+    return linearRGB({.68f,.115f*std::cos(angle),.115f*std::sin(angle)});
+}
+
+void drawComet(Frame& f, const Comet& c, float aspect, float brightness, float colorPhase,
                XMFLOAT2 focus, float zoom, unsigned limit) {
     if (c.count < 2) return;
-    const auto rgb = tint(colorTime + c.hue);
-    const auto dustColor = tint(colorTime + c.hue + 62.);
+    const auto rgb = cometTint(colorPhase + c.hue);
+    const auto dustColor = cometTint(colorPhase + c.hue + 62.f/540.f);
     const float mass = (c.mass-minMass)/(maxMass-minMass);
     const float size = (.024f + .048f*mass)*(.55f + .45f*limit/segments);
     const float gain = brightness * c.luminosity * fade(c.count / 54.f);
@@ -226,16 +253,16 @@ void Scene::launch(Comet& c, float angle, float aspect, uint32_t key) {
     const float weight = unit(key+3);
     c.mass = std::lerp(minMass,maxMass,weight*weight);
     c.luminosity = .48f + .92f*weight;
-    c.hue = 540.f*unit(key+4);
     c.turning = false;
     c.head = 0;
     c.count = 1;
     c.trail[0] = c.position;
 }
 
-void Scene::launchInView(Comet& c, float aspect) {
+void Scene::launchInView(Comet& c, float aspect, std::span<const Comet> existing) {
     const auto key = mix(seed + 712 + maxComets + generation++);
     launch(c,DirectX::XM_2PI*unit(key+5),aspect,key);
+    c.hue = chooseHue(existing,c,key+4);
     c.position.x = focus.x + c.position.x/zoom;
     c.position.y = focus.y + c.position.y/zoom;
     c.trail[0] = c.position;
@@ -277,15 +304,15 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
     const float pull = gravity*dt*(3.f/cometCount);
     if (!comets.front().count) {
         const float phase = DirectX::XM_2PI*unit(seed+711);
-        // Rotate the starting palette as a group, with independent jitter per trail.
-        const float paletteStart = 540.f*unit(seed ^ 0x94d049bbu);
+        const float paletteStart = unit(seed ^ 0x94d049bbu);
         XMFLOAT2 momentum{};
         float total = 0;
         for (unsigned i = 0; i < cometCount; ++i) {
             auto& c = comets[i];
             const auto key = mix(seed+712+i);
             launch(c,phase + DirectX::XM_2PI*i/cometCount + .5f*(unit(key+5)-.5f),aspect,key);
-            c.hue = paletteStart + (540.f/cometCount)*(i + .36f*(unit(key+4)-.5f)) + 540.f;
+            const float hue = paletteStart + float(i)/cometCount;
+            c.hue = hue - std::floor(hue);
             momentum.x += c.velocity.x*c.mass;
             momentum.y += c.velocity.y*c.mass;
             total += c.mass;
@@ -518,7 +545,8 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
         // Solo and binary modes have their own camera and launch conditions.
         if (std::min(previousCount,cometCount) <= 2) bodies.restart = true;
         if (bodies.enabled && !bodies.restart) {
-            for (unsigned i = previousCount; i < cometCount; ++i) launchInView(storage[i],aspect);
+            for (unsigned i = previousCount; i < cometCount; ++i)
+                launchInView(storage[i],aspect,activeComets().first(i));
         }
     }
     if (bodies.enabled && bodies.restart) {
@@ -545,13 +573,14 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
         bodies.update(dt,paletteDelta,smoothing);
         advance(bodies.seconds,aspect,bursts);
         const unsigned limit = std::min(unsigned(segments),trailBudget/cometCount);
+        const float colorPhase = float(std::fmod(bodies.colorTime,540.)/540.);
         for (auto& c : activeComets()) {
             const unsigned start = f.particles;
-            drawComet(f,c,aspect,brightness*bodies.gain,bodies.colorTime,focus,zoom,limit);
+            drawComet(f,c,aspect,brightness*bodies.gain,colorPhase,focus,zoom,limit);
             // Reuse the actual clipped glow samples, including curved tails and
             // their radii. Keep simulating invisible bodies on a return course.
             if (f.particles == start && !headingIntoView(c,focus,zoom,aspect))
-                launchInView(c,aspect);
+                launchInView(c,aspect,activeComets());
         }
     }
     f.trailSamples = f.particles;
