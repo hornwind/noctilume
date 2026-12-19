@@ -398,13 +398,12 @@ namespace {
 // Each sheet has its own drift, activity cycle and travelling concentrations
 // of light. Evaluate the slow fields per column, leaving fine rays to the GPU.
 void curtain(Frame& f, double t, float aspect, float strength, double colorTime,
-             int layer, uint32_t key, bool full) {
+             int layer, uint32_t key, bool full, double raySlope) {
     const double phase = DirectX::XM_2PI*unit(key);
     const double direction = layer ? 1. : -1.;
     const double time = t*(.84 + .32*unit(key+1));
     const double drift = .18*std::sin(.051*time + phase) + .11*std::cos(.083*time);
     const double bend = .21*std::sin(.037*time + phase);
-    const double lean = .085*std::sin(.054*time + phase);
     const float activity = fade(float(.50 + .32*std::sin(.057*time + phase)
                                          + .26*std::cos(.093*time - phase)));
     const float gain = strength * (layer ? .021f : .012f)
@@ -441,7 +440,8 @@ void curtain(Frame& f, double t, float aspect, float strength, double colorTime,
                                      + .48*std::sin(.36*time - 3.1*p));
             const float lift = float(.5 + .5*std::sin(front - .67*time + .38*std::sin(fold)));
             for (float h : {-.13f, 1.f}) {
-                f.curves[f.vertices++] = {{float(x + (lean-.18*x)*h),float(base + height*h)},
+                const double rise = height*h;
+                f.curves[f.vertices++] = {{float(x + raySlope*rise),float(base + rise)},
                                          h,{ray,light,hue},{local,flow,lift}};
             }
         }
@@ -554,9 +554,12 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
     auto& skyEffect = effects.aurora;
     if (skyEffect.enabled) {
         skyEffect.update(dt,paletteDelta,smoothing);
+        // A vanishing point at infinity gives both sheets parallel rays.
+        // Convert the shared screen-space slope to normalized coordinates.
+        const double raySlope = .085*std::sin(.054*skyEffect.seconds)/aspect;
         for (int layer = 0; layer < 2; ++layer)
             curtain(f,skyEffect.seconds,aspect,brightness*skyEffect.gain,skyEffect.colorTime,
-                    layer,mix(seed+324+layer),effects.fullAurora);
+                    layer,mix(seed+324+layer),effects.fullAurora,raySlope);
     }
     if (bursts.enabled) {
         const double t = bursts.seconds;
