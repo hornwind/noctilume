@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <span>
 #include <DirectXMath.h>
 
 namespace scene {
@@ -16,12 +17,14 @@ struct Particle {
     DirectX::XMFLOAT3 color;
 };
 
-constexpr int cometCount = 3;
+constexpr unsigned defaultComets = 3, maxComets = 100;
+constexpr unsigned trailBudget = 18000;
 constexpr int segments = 1080;
 constexpr unsigned framingSamples = 601;
 struct Comet {
     DirectX::XMFLOAT2 position, velocity;
-    float mass, hue;
+    float mass, hue, luminosity;
+    unsigned tailSegments;
     std::array<DirectX::XMFLOAT2, segments + 1> trail;
     unsigned head{}, count{};
     bool turning{};
@@ -34,7 +37,7 @@ constexpr int sparksPerBurst = 768;
 constexpr unsigned fireworkStyles = 9;
 struct Frame {
     std::array<Vertex, 2 * (2 * (curtainSegments + 1) + 2)> curves;
-    std::array<Particle, cometCount * segments * maxSamples + 3 * starCount + (2 + turnCapacity) * sparksPerBurst> lights;
+    std::array<Particle, trailBudget * maxSamples + 3 * starCount + (2 + turnCapacity) * sparksPerBurst> lights;
     unsigned vertices = 0, particles = 0, trailSamples = 0, nebulae = 0;
 };
 
@@ -55,6 +58,7 @@ struct Effect {
 
 struct Effects {
     Effect comets, stars, aurora, fireworks;
+    unsigned cometCount = defaultComets;
     bool fullAurora = false;
     bool anyEnabled() const {
         return comets.enabled || stars.enabled || aurora.enabled || fireworks.enabled;
@@ -64,7 +68,9 @@ struct Effects {
 class Scene {
     struct Burst { double start; uint32_t key; };
     uint32_t seed;
-    std::array<Comet, cometCount> comets{};
+    std::array<Comet, maxComets> storage{};
+    unsigned cometCount = defaultComets;
+    std::span<Comet> activeComets() { return {storage.data(),cometCount}; }
     uint32_t generation{};
     uint64_t ticks{};
     DirectX::XMFLOAT2 focus{};
@@ -75,6 +81,7 @@ class Scene {
     void restartFireworks();
     void restartStars();
     void launch(Comet& body, float angle, float aspect, uint32_t key);
+    void launchInView(Comet& body, float aspect);
     Burst older{}, previous{}, next{};
     struct Turn { Burst burst; DirectX::XMFLOAT2 center; };
     std::array<Turn, turnCapacity> turns{};

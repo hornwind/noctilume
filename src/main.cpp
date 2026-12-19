@@ -55,6 +55,7 @@ scene::Effect* effectFor(WPARAM key, scene::Effects& effects = state.effects) {
 void syncControls() {
     for (auto& screen : state.screens) {
         if (!screen->simulation) continue;
+        screen->effects.cometCount = state.effects.cometCount;
         for (auto key : {'C','S','A','F'}) {
             const auto& input = *effectFor(key);
             auto& effect = *effectFor(key,screen->effects);
@@ -68,12 +69,20 @@ void syncControls() {
 void resetControls() {
     state.exposure = State::defaultExposure;
     state.colorRate = 0;
+    state.effects.cometCount = scene::defaultComets;
     state.held = 0;
     for (auto key : {'C','S','A','F'}) {
         auto& effect = *effectFor(key);
         effect.setEnabled(true);
         effect.exposure = effect.speed = 0;
     }
+}
+
+void setCometCount(int count) {
+    state.adjusted = true;
+    state.effects.cometCount = std::clamp(count,1,int(scene::maxComets));
+    state.effects.comets.setEnabled(true);
+    syncControls();
 }
 
 void adjust(WPARAM arrow) {
@@ -112,7 +121,18 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_KEYDOWN:
         if (w >= VK_NUMPAD0 && w <= VK_NUMPAD9) w = '0' + w - VK_NUMPAD0;
-        if (!state.windowed && w >= '0' && w <= '9') {
+        // VK_OEM_PLUS is the same key with or without Shift on US and RU layouts.
+        if (state.held == 'C' && (w == VK_OEM_PLUS || w == VK_ADD)) {
+            setCometCount(int(state.effects.cometCount)+1);
+        } else if (state.held == 'C' && (w == VK_OEM_MINUS || w == VK_SUBTRACT)) {
+            setCometCount(int(state.effects.cometCount)-1);
+        } else if (w >= '0' && w <= '9') {
+            if (l & (1L << 30)) return 0;
+            if (state.held == 'C' && w != '0') {
+                setCometCount(int(w - '0'));
+                return 0;
+            }
+            if (state.windowed) return 0;
             const size_t number = w - '0';
             if (number <= state.screens.size() && number != state.selected) {
                 state.selected = number;
@@ -341,8 +361,9 @@ void run(Renderer& renderer) {
         const double interval = duration<double>(now-report).count();
         if (interval >= 5.) {
             wchar_t line[160];
-            swprintf_s(line,L"Noctilume  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  seed %u\n",
-                       frames/interval,1000.*interval/frames,brightness,rate,state.seed);
+            swprintf_s(line,L"Noctilume  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  seed %u\n",
+                       frames/interval,1000.*interval/frames,brightness,rate,
+                       state.effects.comets.enabled ? state.effects.cometCount : 0u,state.seed);
             OutputDebugStringW(line);
             if (state.windowed) SetWindowTextW(state.screens.front()->hwnd,line);
             frames = 0;

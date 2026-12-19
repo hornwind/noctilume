@@ -2,6 +2,7 @@
 #include "math.h"
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace scene {
 namespace {
@@ -21,13 +22,103 @@ using DirectX::XMFLOAT2;
 constexpr double frequency = 30.;
 constexpr float gravity = .024f;
 
+// Pack the quadtree in preorder. Each split creates at least two children,
+// so N bodies need at most 2N-1 nodes, even for coincident positions.
+class BarnesHut {
+    struct Node {
+        XMFLOAT2 center;
+        float mass, openingDistance2;
+        unsigned begin, end, next;
+    };
+    std::array<Node,2*maxComets-1> nodes;
+    std::array<unsigned,maxComets> order;
+    unsigned used = 0;
+    std::span<Comet> bodies;
+
+    void build(unsigned begin, unsigned end) {
+        auto& node = nodes[used++];
+        auto lo = bodies[order[begin]].position, hi = lo;
+        XMFLOAT2 sum{};
+        float mass = 0.f;
+        for (unsigned i = begin; i < end; ++i) {
+            const auto& c = bodies[order[i]];
+            lo.x = std::min(lo.x,c.position.x);
+            lo.y = std::min(lo.y,c.position.y);
+            hi.x = std::max(hi.x,c.position.x);
+            hi.y = std::max(hi.y,c.position.y);
+            sum.x += c.mass*c.position.x;
+            sum.y += c.mass*c.position.y;
+            mass += c.mass;
+        }
+        constexpr float theta = .65f;
+        const float side = std::max(hi.x-lo.x,hi.y-lo.y);
+        node = {{sum.x/mass,sum.y/mass},mass,side*side/(theta*theta),begin,end,0};
+        // Refit the square around each group and keep small clusters in a leaf.
+        if (end-begin > 3 && side > .0001f) {
+            const auto left = [&](unsigned i) { return bodies[i].position.x < (lo.x+hi.x)*.5f; };
+            const auto lower = [&](unsigned i) { return bodies[i].position.y < (lo.y+hi.y)*.5f; };
+            auto first = order.data()+begin, last = order.data()+end;
+            auto mid = std::partition(first,last,left);
+            auto split = first;
+            auto leftMid = std::partition(first,mid,lower);
+            auto rightMid = std::partition(mid,last,lower);
+            for (auto stop : {leftMid,mid,rightMid,last}) {
+                if (split == first && stop == last) break; // Midpoint rounded to an endpoint.
+                if (stop != split) build(unsigned(split-order.data()),unsigned(stop-order.data()));
+                split = stop;
+            }
+        }
+        node.next = used;
+    }
+
+public:
+    explicit BarnesHut(std::span<Comet> comets) : bodies(comets) {
+        std::iota(order.begin(),order.begin()+bodies.size(),0u);
+        build(0,unsigned(bodies.size()));
+    }
+
+    void kick(float pull) const {
+        for (unsigned i = 0; i < bodies.size(); ++i) {
+            auto& c = bodies[order[i]];
+            XMFLOAT2 acceleration{};
+            const auto attract = [&](float dx, float dy, float distance2, float mass) {
+                const float r2 = distance2 + .105f*.105f;
+                const float factor = mass/(r2*std::sqrt(r2));
+                acceleration.x += dx*factor;
+                acceleration.y += dy*factor;
+            };
+            for (unsigned k = 0; k < used;) {
+                const auto& node = nodes[k++];
+                const float dx = node.center.x-c.position.x, dy = node.center.y-c.position.y;
+                const float d2 = dx*dx+dy*dy;
+                // Never approximate a group containing the target itself.
+                if ((i < node.begin || i >= node.end) && d2 > node.openingDistance2) {
+                    attract(dx,dy,d2,node.mass);
+                    k = node.next;
+                } else if (node.next == k) {
+                    for (unsigned j = node.begin; j < node.end; ++j) {
+                        if (j == i) continue;
+                        const auto& other = bodies[order[j]];
+                        const float x = other.position.x-c.position.x, y = other.position.y-c.position.y;
+                        attract(x,y,x*x+y*y,other.mass);
+                    }
+                }
+            }
+            c.velocity.x += pull*acceleration.x;
+            c.velocity.y += pull*acceleration.y;
+        }
+    }
+};
+
 void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double colorTime,
-               XMFLOAT2 focus, float zoom) {
+               XMFLOAT2 focus, float zoom, unsigned limit) {
+    if (c.count < 2) return;
     const auto rgb = tint(colorTime + c.hue);
     const auto dustColor = tint(colorTime + c.hue + 62.);
-    const float size = .034f + .009f*c.mass;
-    const float gain = brightness * fade(c.count / 54.f);
-    if (c.count < 2) return;
+    const float size = (.034f + .007f*c.mass)*(.55f + .45f*limit/segments);
+    const float gain = brightness * c.luminosity * fade(c.count / 54.f);
+    const unsigned tail = c.tailSegments*limit/segments;
+    const unsigned count = std::min(c.count,tail+1);
 
     const auto point = [&](unsigned age) {
         return c.trail[(c.head + segments + 1 - age) % (segments + 1)];
@@ -35,7 +126,7 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
     // Integrate round glow kernels along the path. A reversal has no strip
     // normal to flip. Weight by arc length so slow points do not pile up.
     float distance = 0.f;
-    for (unsigned i = 0; i+1 < c.count;) {
+    for (unsigned i = 0; i+1 < count;) {
         const auto a = point(i);
         unsigned end = i;
         float length = 0.f;
@@ -47,15 +138,15 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
             if (end > i && length + step > .10f*size) break;
             length += step;
             ++end;
-        } while (end+1 < c.count && end-i < 6);
+        } while (end+1 < count && end-i < 6);
         const auto b = point(end);
-        const float age = .5f*(i+end)/segments;
+        const float age = .5f*(i+end)/tail;
         const float tip = fade((distance + .5f*length)/(1.6f*size));
         const float radius = size*(1.f - .42f*age)*(.58f + .42f*tip);
         // A short soft leading edge, then continuous falloff to zero at the end.
         const float remaining = 1.f-age*age;
         const float falloff = std::exp2(-2.2f*age)*remaining*remaining;
-        const float tail = tip*falloff*fade((c.count-1-.5f*(i+end))/54.f);
+        const float intensity = tip*falloff*fade((c.count-1-.5f*(i+end))/54.f);
         const float warmth = .55f*fade(age);
         const float core = .085f*std::exp2(-24.f*age);
         const XMFLOAT3 shade{std::lerp(rgb.x,dustColor.x,warmth)+core,
@@ -63,7 +154,7 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
                              std::lerp(rgb.z,dustColor.z,warmth)+core};
         const int n = std::clamp(int(std::ceil(length/(.18f*radius))),1,maxSamples);
         // The glow profile integrates to approximately 0.56 radii across a line.
-        const auto color = dim(shade,.065f*gain*tail*length/(.56f*radius*n));
+        const auto color = dim(shade,.065f*gain*intensity*length/(.56f*radius*n));
         for (int j = 0; j < n; ++j) {
             const float u = (j+.5f)/n;
             const float x = (std::lerp(a.x,b.x,u)-focus.x)*zoom/aspect;
@@ -101,11 +192,16 @@ void Scene::detectTurn(Comet& c, float aspect, double now) {
 }
 void Scene::launch(Comet& c, float angle, float aspect, uint32_t key) {
     const float radius = (.36f + .24f*unit(key))*std::min(1.f,aspect);
-    const float speed = .125f + .085f*unit(key+1);
+    const float speed = cometCount == 1 ? .075f + .045f*unit(key+1)
+                                        : .10f + .135f*unit(key+1);
     const float heading = angle + DirectX::XM_PIDIV2 + .54f*(unit(key+2)-.5f);
     c.position = {radius*std::cos(angle),radius*std::sin(angle)};
     c.velocity = {speed*std::cos(heading),speed*std::sin(heading)};
-    c.mass = .6f + 1.1f*unit(key+3);
+    // Favor lighter bodies and compress the mass range for night viewing.
+    const float weight = unit(key+3);
+    c.mass = .25f + 3.f*weight*weight;
+    c.luminosity = .48f + .92f*weight;
+    c.tailSegments = unsigned(segments*(.28f + .72f*weight));
     c.hue = 540.f*unit(key+4);
     c.turning = false;
     c.head = 0;
@@ -113,12 +209,22 @@ void Scene::launch(Comet& c, float angle, float aspect, uint32_t key) {
     c.trail[0] = c.position;
 }
 
+void Scene::launchInView(Comet& c, float aspect) {
+    const auto key = mix(seed + 712 + maxComets + generation++);
+    launch(c,DirectX::XM_2PI*unit(key+5),aspect,key);
+    c.position.x = focus.x + c.position.x/zoom;
+    c.position.y = focus.y + c.position.y/zoom;
+    c.trail[0] = c.position;
+}
+
 // Frame recent paths as well as positions so a close pass cannot cause a sudden zoom.
 void Scene::reframe(float aspect, float response) {
+    const auto comets = activeComets();
     auto lo = comets.front().position;
     auto hi = lo;
     for (const auto& c : comets) {
-        for (unsigned i = 0; i < std::min(c.count,framingSamples); ++i) {
+        const unsigned stride = 1 + cometCount/16;
+        for (unsigned i = 0; i < std::min(c.count,framingSamples); i += stride) {
             const auto p = c.trail[(c.head+segments+1-i) % (segments+1)];
             lo.x = std::min(lo.x,p.x);
             lo.y = std::min(lo.y,p.y);
@@ -134,6 +240,12 @@ void Scene::reframe(float aspect, float response) {
 }
 
 void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
+    const auto comets = activeComets();
+    constexpr float dt = .40f / float(frequency);
+    const auto target = static_cast<uint64_t>(seconds*frequency);
+    if (ticks && ticks == target) return;
+    // Keep the pace comparable as more bodies contribute to each acceleration.
+    const float pull = gravity*dt*(3.f/cometCount);
     if (!comets.front().count) {
         const float phase = DirectX::XM_2PI*unit(seed+711);
         // Rotate the starting palette as a group, with independent jitter per trail.
@@ -144,55 +256,56 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
             auto& c = comets[i];
             const auto key = mix(seed+712+i);
             launch(c,phase + DirectX::XM_2PI*i/cometCount + .5f*(unit(key+5)-.5f),aspect,key);
-            c.hue = paletteStart + 180.f*i + 70.f*(unit(key+4)-.5f) + 540.f;
+            c.hue = paletteStart + (540.f/cometCount)*(i + .36f*(unit(key+4)-.5f)) + 540.f;
             momentum.x += c.velocity.x*c.mass;
             momentum.y += c.velocity.y*c.mass;
             total += c.mass;
         }
-        // Keep the initial center of mass from drifting out of view.
-        for (auto& c : comets) {
-            c.velocity.x -= momentum.x/total;
-            c.velocity.y -= momentum.y/total;
+        if (cometCount == 1) {
+            focus = {};
+            zoom = 1.f;
+        } else {
+            // Start a binary near orbital speed even for two very light bodies.
+            float scale = 1.f;
+            if (cometCount == 2) {
+                const auto& a = comets[0];
+                const auto& b = comets[1];
+                const float separation = std::hypot(a.position.x-b.position.x,a.position.y-b.position.y);
+                const float relative = std::hypot(a.velocity.x-b.velocity.x,a.velocity.y-b.velocity.y);
+                scale = (.72f + .4f*unit(seed+710))*std::sqrt(pull*total/(dt*separation))/relative;
+            }
+            for (auto& c : comets) {
+                c.velocity.x = scale*(c.velocity.x - momentum.x/total);
+                c.velocity.y = scale*(c.velocity.y - momentum.y/total);
+            }
+            reframe(aspect,1.f);
         }
     }
-    if (!ticks) reframe(aspect,1.f);
     const auto replaceEscaped = [&] {
         for (auto& c : comets) {
-            if (std::abs(c.position.x-focus.x)*zoom <= aspect &&
-                std::abs(c.position.y-focus.y)*zoom <= 1.f) continue;
-            const auto key = mix(seed + 810 + generation++);
-            launch(c,DirectX::XM_2PI*unit(key+5),aspect,key);
-            c.position.x = focus.x + c.position.x/zoom;
-            c.position.y = focus.y + c.position.y/zoom;
-            c.trail[0] = c.position;
+            // Let the entire solitary trail leave the screen before relaunch.
+            const auto p = cometCount == 1 ? c.trail[(c.head+segments+2-c.count)%(segments+1)] : c.position;
+            if (std::abs(p.x-focus.x)*zoom <= aspect &&
+                std::abs(p.y-focus.y)*zoom <= 1.f) continue;
+            launchInView(c,aspect);
         }
     };
     replaceEscaped(); // A resize can move the boundary between steps.
-    constexpr float dt = .40f / float(frequency);
-    const auto target = static_cast<uint64_t>(seconds*frequency);
     while (ticks < target) {
-        // Symplectic Euler. Softening limits acceleration during close passes.
-        for (unsigned i = 0; i < cometCount; ++i) {
-            for (unsigned j = i+1; j < cometCount; ++j) {
-                auto& a = comets[i];
-                auto& b = comets[j];
-                const float dx = b.position.x-a.position.x, dy = b.position.y-a.position.y;
-                const float r2 = dx*dx + dy*dy + .065f*.065f;
-                const float impulse = gravity*dt/(r2*std::sqrt(r2));
-                a.velocity.x += dx*impulse*b.mass;
-                a.velocity.y += dy*impulse*b.mass;
-                b.velocity.x -= dx*impulse*a.mass;
-                b.velocity.y -= dy*impulse*a.mass;
-            }
-        }
+        // Symplectic Euler: update all velocities before moving any body.
+        if (cometCount > 1) BarnesHut(comets).kick(pull);
         for (auto& c : comets) {
             c.position.x += dt*c.velocity.x;
             c.position.y += dt*c.velocity.y;
             c.head = (c.head+1) % (segments+1);
-            c.count = std::min(c.count+1,unsigned(segments+1));
+            c.count = std::min(c.count+1,c.tailSegments+1);
             c.trail[c.head] = c.position;
         }
         replaceEscaped();
+        if (cometCount == 1) {
+            ++ticks;
+            continue;
+        }
         reframe(aspect,.016f);
         if (fireworks.enabled && ticks >= turnStartTick + 30) {
             for (auto& c : comets) detectTurn(c,aspect,fireworks.seconds);
@@ -351,7 +464,7 @@ void Scene::restartFireworks() {
     turns = {};
     turnIndex = scheduledIndex = 0;
     turnStartTick = ticks;
-    for (auto& c : comets) c.turning = false;
+    for (auto& c : activeComets()) c.turning = false;
     // A seeded shuffle gives every scheduled style a turn before repeating.
     for (unsigned i = 0; i < fireworkStyles; ++i) {
         order[i] = i;
@@ -374,9 +487,19 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
     f.vertices = f.particles = f.nebulae = 0;
     auto& bodies = effects.comets;
     auto& bursts = effects.fireworks;
+    const unsigned requested = std::clamp(effects.cometCount,1u,maxComets);
+    if (cometCount != requested) {
+        const unsigned previousCount = cometCount;
+        cometCount = requested;
+        // Solo and binary modes have their own camera and launch conditions.
+        if (std::min(previousCount,cometCount) <= 2) bodies.restart = true;
+        if (bodies.enabled && !bodies.restart) {
+            for (unsigned i = previousCount; i < cometCount; ++i) launchInView(storage[i],aspect);
+        }
+    }
     if (bodies.enabled && bodies.restart) {
         ticks = turnStartTick = generation = 0;
-        for (auto& c : comets) c.count = 0;
+        for (auto& c : activeComets()) c.count = 0;
     }
     // Turn bursts need the fireworks clock before the first comet step.
     if (bursts.enabled) {
@@ -386,8 +509,9 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
     if (bodies.enabled) {
         bodies.update(dt,paletteDelta,smoothing);
         advance(bodies.seconds,aspect,bursts);
-        for (const auto& c : comets)
-            drawComet(f,c,aspect,brightness*bodies.gain,bodies.colorTime,focus,zoom);
+        const unsigned limit = std::min(unsigned(segments),trailBudget/cometCount);
+        for (const auto& c : activeComets())
+            drawComet(f,c,aspect,brightness*bodies.gain,bodies.colorTime,focus,zoom,limit);
     }
     f.trailSamples = f.particles;
 

@@ -1,10 +1,10 @@
 # Noctilume
 
-Noctilume is a silent ambient animation for Windows 11. Three comets orbit one another beneath drifting auroras, stars and fireworks. This working prototype generates the scene in real time.
+Noctilume is a silent ambient animation for Windows 11. Up to 100 comets move beneath drifting auroras, stars and fireworks. This working prototype generates the scene in real time.
 
 ## Quick start
 
-On a [compatible Intel integrated GPU](#requirements), run `Noctilume.exe` for borderless fullscreen on every active display. In Windows, choose **Extend** to give each monitor its own animation. Duplicated displays share one image. Press **Escape** to exit. Use `--windowed` for a single resizable window with frame statistics and the seed in its title.
+On a [compatible Intel integrated GPU](#requirements), run `Noctilume.exe` for borderless fullscreen on every active display. In Windows, choose **Extend** to give each monitor its own animation. Duplicated displays share one image. Press **Escape** to exit. Use `--windowed` for a single resizable window with frame statistics, the comet count and the seed in its title.
 
 The built executable embeds its shaders and uses the static C++ runtime. It can run independently on a compatible machine.
 
@@ -21,18 +21,32 @@ All four effects start enabled. Tap an effect key to toggle it on release. Hold 
 
 Per-effect brightness ranges from 1/16x to 16x and speed from 1/8x to 8x. Adjustments use quarter-stop steps.
 
+### Comet count
+
+Hold **C** in fullscreen or windowed mode to change the count on all displays. These shortcuts enable comets if they are off. The range is **1 to 100**, with **3** by default.
+
+| Key while holding C | Action |
+| --- | --- |
+| 1-9 | Set the count directly using the number row or keypad with Num Lock on |
+| + | Add one comet. Hold to keep adding |
+| - | Remove one comet. Hold to keep removing |
+
+On a US keyboard, both **Shift + =** and **=** work for plus. The numeric keypad's plus and minus keys also work. Changing between counts of three or more preserves the remaining comets' trails. Switching to or from one or two restarts the comet simulation.
+
+### Global and display controls
+
 | Key | Action |
 | --- | --- |
-| 1–9 | Show only the selected display and reveal the desktop on the others |
+| 1-9 | Show only the selected display and reveal the desktop on the others |
 | 0 | Show all displays |
 | Up / Down | Increase / decrease global brightness from 0.125x to 64x |
 | Right / Left | Speed up / slow down global palette transitions from 0.125x to 16x |
-| R | Enable all effects and restore default brightness, speeds and palette rate |
+| R | Enable all effects and restore three comets, default brightness, speeds and palette rate |
 | Escape | Exit |
 
 In fullscreen, use the number row or the numeric keypad with Num Lock on. **1** selects the Windows primary display. The remaining displays are numbered from left to right, then top to bottom for equal left edges. Missing numbers are ignored. Hidden scenes stop updating and restart from the beginning with the same seed when shown again. A scene that stays visible keeps running. Effect controls apply to all scenes.
 
-Plain arrows do not change motion. The default global brightness is about 4.76x linear intensity. At the default palette rate, a transition takes 60 seconds. Disabling an effect stops its simulation. Enabling it again starts it from the beginning with its saved brightness and speed. Reset keeps active effects running and restarts disabled effects with default settings. With all effects off, the app presents one black frame and waits for input. The `--black` benchmark continues presenting frames. Settings do not persist between launches.
+Plain arrows do not change motion. The default global brightness is about 4.76x linear intensity. At the default palette rate, a transition takes 60 seconds. Disabling an effect stops its simulation. Enabling it again starts it from the beginning with its saved brightness and speed. Reset restores three comets and restarts disabled effects with default settings. With all effects off, the app presents one black frame and waits for input. The `--black` benchmark continues presenting frames. Settings do not persist between launches.
 
 ## Command line
 
@@ -53,7 +67,11 @@ The primary display uses the supplied seed. Each additional display derives a di
 
 ## Visual tour
 
-Three bodies interact through softened gravity, leaving curved trails that fade with age. The view follows their recent paths. Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Two aurora curtains drift independently. Waves of light travel along their folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.
+A lone comet drifts slowly out of view before another appears. With two or more comets, the view follows their recent paths as gravity bends their trajectories. Each comet starts with a random mass and speed. Heavier comets shine brighter and leave longer-lasting trails.
+
+The Barnes-Hut algorithm calculates nearby attractions individually and treats each distant group as a single body at its center of mass. Gravity softens at close range. Larger groups share a fixed budget of trail segments, so individual trails shorten as the count rises.
+
+Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Two aurora curtains drift independently. Waves of light travel along their folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.
 
 Fireworks include peony shells, chrysanthemum spokes, willow streamers, palm fronds, rings, splitting crossettes, sequential bouquets, rocket fans and weaving fish. The [PBS fireworks guide](https://www.pbs.org/a-capitol-fourth/fireworks-fun/firework-names/) illustrates several of these shapes. Scheduled displays cycle through all nine styles in a seeded shuffle. Each comet can independently trigger a burst on a sharp turn, including simultaneous turns.
 
