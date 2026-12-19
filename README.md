@@ -33,6 +33,12 @@ Hold **C** in fullscreen or windowed mode to change the count on all displays. T
 
 On a US keyboard, both **Shift + =** and **=** work for plus. The numeric keypad's plus and minus keys also work. Changing between counts of three or more preserves the remaining comets' trails. Switching to or from one or two restarts the comet simulation.
 
+### Firework frequency
+
+Hold **F** and press **+** or **-** to launch scheduled fireworks more or less often on all displays. Hold either shortcut to repeat. The same plus and minus keys work as for comets. Adjusting the frequency enables fireworks. Each four steps double or halve the rate, from **0.25x to 4x**. **R** restores **1x**. The window title shows the multiplier.
+
+The change applies to the remaining wait until the next launch. It leaves active bursts and comet-triggered fireworks alone. At normal effect speed, scheduled launches are 12–46 seconds apart at 1x and 3–11.5 seconds apart at 4x.
+
 ### Global and display controls
 
 | Key | Action |

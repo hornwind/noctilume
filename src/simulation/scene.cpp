@@ -476,8 +476,10 @@ void Effect::update(double dt, double paletteDelta, float smoothing) {
 }
 
 void Scene::restartFireworks() {
-    older = previous = {};
-    next = {3. + 14.*unit(seed+323),mix(seed)};
+    scheduled = {};
+    nextSlot = 0;
+    launchDelay = 3. + 14.*unit(seed+323);
+    nextKey = mix(seed);
     turns = {};
     turnIndex = scheduledIndex = 0;
     turnStartTick = ticks;
@@ -520,8 +522,19 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
     }
     // Turn bursts need the fireworks clock before the first comet step.
     if (bursts.enabled) {
+        const double before = bursts.restart ? 0. : bursts.seconds;
         if (bursts.restart) restartFireworks();
         bursts.update(dt,paletteDelta,smoothing);
+        // Only the countdown uses the rate. Active sparks keep their original clock.
+        const double rate = effects.fireworkRate();
+        launchDelay -= (bursts.seconds-before)*rate;
+        while (launchDelay <= 0.) {
+            scheduledIndex = (scheduledIndex+1)%fireworkStyles;
+            scheduled[nextSlot] = {bursts.seconds + launchDelay/rate,nextKey};
+            nextSlot = (nextSlot+1)%scheduledCapacity;
+            launchDelay += 12. + 34.*unit(nextKey+100);
+            nextKey = mix(nextKey+1);
+        }
     }
     if (bodies.enabled) {
         bodies.update(dt,paletteDelta,smoothing);
@@ -549,24 +562,18 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
         const double t = bursts.seconds;
         const double colorTime = bursts.colorTime;
         const float light = brightness*bursts.gain;
-        while (t >= next.start) {
-            scheduledIndex = (scheduledIndex+1)%fireworkStyles;
-            older = previous;
-            previous = next;
-            next = {previous.start + 12. + 34.*unit(previous.key+100), mix(previous.key+1)};
-        }
         for (const auto& event : turns) {
             const double age = t-event.burst.start;
             if (event.burst.start > 0 && age < 8.)
                 firework(f,3.75*age,aspect,event.burst.key,light,colorTime,
                          mix(event.burst.key+93)%fireworkStyles,&event.center);
         }
-        if (older.start > 0)
-            firework(f,1.5*(t-older.start),aspect,older.key,light,colorTime,
-                     order[(scheduledIndex+fireworkStyles-1)%fireworkStyles]);
-        if (previous.start > 0)
-            firework(f,1.5*(t-previous.start),aspect,previous.key,light,colorTime,
-                     order[scheduledIndex]);
+        for (unsigned i = 0; i < scheduledCapacity; ++i) {
+            const auto& burst = scheduled[(nextSlot+scheduledCapacity-1-i)%scheduledCapacity];
+            if (burst.start <= 0. || t-burst.start >= 20.) break;
+            firework(f,1.5*(t-burst.start),aspect,burst.key,light,colorTime,
+                     order[(scheduledIndex+fireworkStyles-i)%fireworkStyles]);
+        }
     }
     auto& background = effects.stars;
     if (background.enabled) {

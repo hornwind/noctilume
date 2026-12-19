@@ -56,6 +56,7 @@ void syncControls() {
     for (auto& screen : state.screens) {
         if (!screen->simulation) continue;
         screen->effects.cometCount = state.effects.cometCount;
+        screen->effects.fireworkRateStep = state.effects.fireworkRateStep;
         for (auto key : {'C','S','A','F'}) {
             const auto& input = *effectFor(key);
             auto& effect = *effectFor(key,screen->effects);
@@ -70,6 +71,7 @@ void resetControls() {
     state.exposure = State::defaultExposure;
     state.colorRate = 0;
     state.effects.cometCount = scene::defaultComets;
+    state.effects.fireworkRateStep = 0;
     state.held = 0;
     for (auto key : {'C','S','A','F'}) {
         auto& effect = *effectFor(key);
@@ -119,13 +121,19 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     auto* screen = reinterpret_cast<Screen*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if (!screen) return DefWindowProcW(hwnd,msg,w,l);
     switch (msg) {
-    case WM_KEYDOWN:
+    case WM_KEYDOWN: {
         if (w >= VK_NUMPAD0 && w <= VK_NUMPAD9) w = '0' + w - VK_NUMPAD0;
         // VK_OEM_PLUS is the same key with or without Shift on US and RU layouts.
-        if (state.held == 'C' && (w == VK_OEM_PLUS || w == VK_ADD)) {
-            setCometCount(int(state.effects.cometCount)+1);
-        } else if (state.held == 'C' && (w == VK_OEM_MINUS || w == VK_SUBTRACT)) {
-            setCometCount(int(state.effects.cometCount)-1);
+        const int step = (w == VK_OEM_PLUS || w == VK_ADD) ? 1 :
+                         (w == VK_OEM_MINUS || w == VK_SUBTRACT) ? -1 : 0;
+        if (state.held == 'C' && step) {
+            setCometCount(int(state.effects.cometCount)+step);
+        } else if (state.held == 'F' && step) {
+            state.adjusted = true;
+            auto& rate = state.effects.fireworkRateStep;
+            rate = std::clamp(rate+step,-scene::maxFireworkRateStep,scene::maxFireworkRateStep);
+            state.effects.fireworks.setEnabled(true);
+            syncControls();
         } else if (w >= '0' && w <= '9') {
             if (l & (1L << 30)) return 0;
             if (state.held == 'C' && w != '0') {
@@ -154,6 +162,7 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             if (owner == state.held) { adjust(w); syncControls(); }
         }
         return 0;
+    }
     case WM_KEYUP:
         if (state.held == w && state.held) {
             auto& effect = *effectFor(w);
@@ -361,9 +370,10 @@ void run(Renderer& renderer) {
         const double interval = duration<double>(now-report).count();
         if (interval >= 5.) {
             wchar_t line[160];
-            swprintf_s(line,L"Noctilume  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  seed %u\n",
+            swprintf_s(line,L"Noctilume  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  fireworks %.2fx  seed %u\n",
                        frames/interval,1000.*interval/frames,brightness,rate,
-                       state.effects.comets.enabled ? state.effects.cometCount : 0u,state.seed);
+                       state.effects.comets.enabled ? state.effects.cometCount : 0u,
+                       state.effects.fireworks.enabled ? state.effects.fireworkRate() : 0.,state.seed);
             OutputDebugStringW(line);
             if (state.windowed) SetWindowTextW(state.screens.front()->hwnd,line);
             frames = 0;

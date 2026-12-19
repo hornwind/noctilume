@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <DirectXMath.h>
@@ -32,11 +33,13 @@ constexpr int curtainSegments = 320;
 constexpr int maxSamples = 6;
 constexpr int starCount = 80;
 constexpr int turnCapacity = 32;
+constexpr int maxFireworkRateStep = 8; // Quarter stops, up to 4x.
+constexpr unsigned scheduledCapacity = 7; // Up to 20 seconds of life, at least 3 seconds apart.
 constexpr int sparksPerBurst = 768;
 constexpr unsigned fireworkStyles = 9;
 struct Frame {
     std::array<Vertex, 2 * (2 * (curtainSegments + 1) + 2)> curves;
-    std::array<Particle, trailBudget * maxSamples + 3 * starCount + (2 + turnCapacity) * sparksPerBurst> lights;
+    std::array<Particle, trailBudget * maxSamples + 3 * starCount + (scheduledCapacity + turnCapacity) * sparksPerBurst> lights;
     unsigned vertices = 0, particles = 0, trailSamples = 0, nebulae = 0;
 };
 
@@ -58,6 +61,8 @@ struct Effect {
 struct Effects {
     Effect comets, stars, aurora, fireworks;
     unsigned cometCount = defaultComets;
+    int fireworkRateStep = 0;
+    double fireworkRate() const { return std::exp2(fireworkRateStep * .25); }
     bool fullAurora = false;
     bool anyEnabled() const {
         return comets.enabled || stars.enabled || aurora.enabled || fireworks.enabled;
@@ -81,7 +86,10 @@ class Scene {
     void restartStars();
     void launch(Comet& body, float angle, float aspect, uint32_t key);
     void launchInView(Comet& body, float aspect);
-    Burst older{}, previous{}, next{};
+    std::array<Burst, scheduledCapacity> scheduled{};
+    unsigned nextSlot{};
+    double launchDelay{};
+    uint32_t nextKey{};
     struct Turn { Burst burst; DirectX::XMFLOAT2 center; };
     std::array<Turn, turnCapacity> turns{};
     unsigned turnIndex{}, scheduledIndex{};
