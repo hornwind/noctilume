@@ -67,9 +67,9 @@ The primary display uses the supplied seed. Each additional display derives a di
 
 ## Visual tour
 
-A lone comet drifts slowly out of view before another appears. With two or more comets, the view follows their recent paths as gravity bends their trajectories. Each comet starts with a random mass and speed. Heavier comets shine brighter and leave longer-lasting trails.
+A lone comet drifts across a fixed view. With multiple comets, the camera follows the visible group with limited zoom-out. Heavier comets shine brighter and have thicker heads and tails. Tail length depends mainly on current speed, with a smaller contribution from mass. A comet is replaced only after its entire glow leaves the screen and its velocity points along a path that misses the view. Returning comets keep their trajectories and trails.
 
-The Barnes-Hut algorithm calculates nearby attractions individually and treats each distant group as a single body at its center of mass. Gravity softens at close range. Larger groups share a fixed budget of trail segments, so individual trails shorten as the count rises.
+The Barnes-Hut algorithm calculates nearby attractions individually and treats each distant group as a single body at its center of mass. Gravity follows the inverse-square law outside a small core. Inside the core, acceleration falls linearly toward zero to keep close encounters stable. Larger groups share a fixed budget of trail segments, so individual trails shorten as the count rises.
 
 Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Two aurora curtains drift independently. Waves of light travel along their folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.
 

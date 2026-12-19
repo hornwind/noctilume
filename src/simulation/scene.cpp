@@ -21,6 +21,8 @@ void append(Frame& f, Generate generate) {
 using DirectX::XMFLOAT2;
 constexpr double frequency = 30.;
 constexpr float gravity = .024f;
+// Keep light groups gravitationally bound more often without raising peak pull.
+constexpr float minMass = .60f, maxMass = 3.25f;
 
 // Pack the quadtree in preorder. Each split creates at least two children,
 // so N bodies need at most 2N-1 nodes, even for coincident positions.
@@ -82,7 +84,9 @@ public:
             auto& c = bodies[order[i]];
             XMFLOAT2 acceleration{};
             const auto attract = [&](float dx, float dy, float distance2, float mass) {
-                const float r2 = distance2 + .105f*.105f;
+                // Inverse-square outside the core, linear inside to bound close passes.
+                constexpr float core = .105f;
+                const float r2 = std::max(distance2,core*core);
                 const float factor = mass/(r2*std::sqrt(r2));
                 acceleration.x += dx*factor;
                 acceleration.y += dy*factor;
@@ -110,14 +114,33 @@ public:
     }
 };
 
+// Intersect the forward velocity ray with both viewport slabs at the same time.
+bool headingIntoView(const Comet& c, XMFLOAT2 focus, float zoom, float aspect) {
+    float enter = 0.f, leave = INFINITY;
+    const auto clip = [&](float offset, float velocity, float extent) {
+        if (velocity == 0.f) return std::abs(offset) <= extent;
+        const float a = (-extent-offset)/velocity, b = (extent-offset)/velocity;
+        enter = std::max(enter,std::min(a,b));
+        leave = std::min(leave,std::max(a,b));
+        return enter <= leave;
+    };
+    return clip(c.position.x-focus.x,c.velocity.x,aspect/zoom) &&
+           clip(c.position.y-focus.y,c.velocity.y,1.f/zoom);
+}
+
 void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double colorTime,
                XMFLOAT2 focus, float zoom, unsigned limit) {
     if (c.count < 2) return;
     const auto rgb = tint(colorTime + c.hue);
     const auto dustColor = tint(colorTime + c.hue + 62.);
-    const float size = (.034f + .007f*c.mass)*(.55f + .45f*limit/segments);
+    const float mass = (c.mass-minMass)/(maxMass-minMass);
+    const float size = (.024f + .048f*mass)*(.55f + .45f*limit/segments);
     const float gain = brightness * c.luminosity * fade(c.count / 54.f);
-    const unsigned tail = c.tailSegments*limit/segments;
+    // Faster bodies already cover more distance per tick. Saturate the extra
+    // history so a fast encounter stays within the per-comet sample budget.
+    const float speed = std::sqrt(c.velocity.x*c.velocity.x + c.velocity.y*c.velocity.y);
+    const float fraction = .24f + .68f*speed/(speed+.18f) + .08f*mass;
+    const unsigned tail = std::clamp(unsigned(limit*fraction),1u,limit);
     const unsigned count = std::min(c.count,tail+1);
 
     const auto point = [&](unsigned age) {
@@ -159,7 +182,8 @@ void drawComet(Frame& f, const Comet& c, float aspect, float brightness, double 
             const float u = (j+.5f)/n;
             const float x = (std::lerp(a.x,b.x,u)-focus.x)*zoom/aspect;
             const float y = (std::lerp(a.y,b.y,u)-focus.y)*zoom;
-            f.lights[f.particles++] = {{x,y},{radius/aspect,radius},color};
+            if (std::abs(x) <= 1.f + radius/aspect && std::abs(y) <= 1.f + radius)
+                f.lights[f.particles++] = {{x,y},{radius/aspect,radius},color};
         }
         distance += length;
         i = end;
@@ -197,11 +221,10 @@ void Scene::launch(Comet& c, float angle, float aspect, uint32_t key) {
     const float heading = angle + DirectX::XM_PIDIV2 + .54f*(unit(key+2)-.5f);
     c.position = {radius*std::cos(angle),radius*std::sin(angle)};
     c.velocity = {speed*std::cos(heading),speed*std::sin(heading)};
-    // Favor lighter bodies and compress the mass range for night viewing.
+    // Favor lighter bodies for night viewing.
     const float weight = unit(key+3);
-    c.mass = .25f + 3.f*weight*weight;
+    c.mass = std::lerp(minMass,maxMass,weight*weight);
     c.luminosity = .48f + .92f*weight;
-    c.tailSegments = unsigned(segments*(.28f + .72f*weight));
     c.hue = 540.f*unit(key+4);
     c.turning = false;
     c.head = 0;
@@ -220,9 +243,13 @@ void Scene::launchInView(Comet& c, float aspect) {
 // Frame recent paths as well as positions so a close pass cannot cause a sudden zoom.
 void Scene::reframe(float aspect, float response) {
     const auto comets = activeComets();
-    auto lo = comets.front().position;
-    auto hi = lo;
+    XMFLOAT2 lo{}, hi{};
+    unsigned visible = 0;
     for (const auto& c : comets) {
+        // Escaping bodies remain gravitationally active without pulling the camera.
+        if (response < 1.f && (std::abs(c.position.x-focus.x)*zoom > aspect ||
+                               std::abs(c.position.y-focus.y)*zoom > 1.f)) continue;
+        if (++visible == 1) lo = hi = c.position;
         const unsigned stride = 1 + cometCount/16;
         for (unsigned i = 0; i < std::min(c.count,framingSamples); i += stride) {
             const auto p = c.trail[(c.head+segments+1-i) % (segments+1)];
@@ -232,8 +259,9 @@ void Scene::reframe(float aspect, float response) {
             hi.y = std::max(hi.y,p.y);
         }
     }
+    if (visible < 2) return;
     const float span = std::max((hi.x-lo.x)/aspect,hi.y-lo.y);
-    const float target = std::clamp(1.26f/std::max(span,.01f),.85f,3.2f);
+    const float target = std::clamp(1.26f/std::max(span,.01f),1.2f,3.2f);
     focus.x = std::lerp(focus.x,(hi.x+lo.x)*.5f,response);
     focus.y = std::lerp(focus.y,(hi.y+lo.y)*.5f,response);
     zoom = std::lerp(zoom,target,response);
@@ -281,16 +309,6 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
             reframe(aspect,1.f);
         }
     }
-    const auto replaceEscaped = [&] {
-        for (auto& c : comets) {
-            // Let the entire solitary trail leave the screen before relaunch.
-            const auto p = cometCount == 1 ? c.trail[(c.head+segments+2-c.count)%(segments+1)] : c.position;
-            if (std::abs(p.x-focus.x)*zoom <= aspect &&
-                std::abs(p.y-focus.y)*zoom <= 1.f) continue;
-            launchInView(c,aspect);
-        }
-    };
-    replaceEscaped(); // A resize can move the boundary between steps.
     while (ticks < target) {
         // Symplectic Euler: update all velocities before moving any body.
         if (cometCount > 1) BarnesHut(comets).kick(pull);
@@ -298,10 +316,9 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
             c.position.x += dt*c.velocity.x;
             c.position.y += dt*c.velocity.y;
             c.head = (c.head+1) % (segments+1);
-            c.count = std::min(c.count+1,c.tailSegments+1);
+            c.count = std::min(c.count+1,unsigned(segments+1));
             c.trail[c.head] = c.position;
         }
-        replaceEscaped();
         if (cometCount == 1) {
             ++ticks;
             continue;
@@ -510,8 +527,14 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
         bodies.update(dt,paletteDelta,smoothing);
         advance(bodies.seconds,aspect,bursts);
         const unsigned limit = std::min(unsigned(segments),trailBudget/cometCount);
-        for (const auto& c : activeComets())
+        for (auto& c : activeComets()) {
+            const unsigned start = f.particles;
             drawComet(f,c,aspect,brightness*bodies.gain,bodies.colorTime,focus,zoom,limit);
+            // Reuse the actual clipped glow samples, including curved tails and
+            // their radii. Keep simulating invisible bodies on a return course.
+            if (f.particles == start && !headingIntoView(c,focus,zoom,aspect))
+                launchInView(c,aspect);
+        }
     }
     f.trailSamples = f.particles;
 

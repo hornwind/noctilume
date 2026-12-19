@@ -24,7 +24,6 @@ constexpr unsigned framingSamples = 601;
 struct Comet {
     DirectX::XMFLOAT2 position, velocity;
     float mass, hue, luminosity;
-    unsigned tailSegments;
     std::array<DirectX::XMFLOAT2, segments + 1> trail;
     unsigned head{}, count{};
     bool turning{};
