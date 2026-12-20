@@ -23,7 +23,7 @@ Per-effect brightness ranges from 1/16x to 16x and speed from 1/8x to 8x. Adjust
 
 ### Comet count
 
-Hold **C** in fullscreen or windowed mode to change the count on all displays. These shortcuts enable comets if they are off. The range is **1 to 100**, with **3** by default.
+Hold **C** in fullscreen or windowed mode to change the target count on all displays. These shortcuts enable comets if they are off. The range is **1 to 100**, with **3** by default.
 
 | Key while holding C | Action |
 | --- | --- |
@@ -45,9 +45,13 @@ The change applies to the remaining wait until the next launch. It leaves active
 | --- | --- |
 | 1-9 | Show only the selected display and reveal the desktop on the others |
 | 0 | Show all displays |
+| T | Toggle group tracking on all displays. Each follows its own group |
+| + / - | Smoothly zoom in / out between 0.3x and 1x. Hold to repeat |
+| Mouse wheel | Scroll up to zoom in or down to zoom out on all displays. One notch equals one keyboard step |
+| Home | Restore 1x zoom without changing tracking |
 | Up / Down | Increase / decrease global brightness from 0.125x to 64x |
 | Right / Left | Speed up / slow down global palette transitions from 0.125x to 16x |
-| R | Enable all effects and restore three comets, default brightness, speeds and palette rate |
+| R | Restore the fixed camera at 1x, enable all effects and restore three comets, default brightness, speeds and palette rate |
 | Escape | Exit |
 
 In fullscreen, use the number row or the numeric keypad with Num Lock on. **1** selects the Windows primary display. The remaining displays are numbered from left to right, then top to bottom for equal left edges. Missing numbers are ignored. Hidden scenes stop updating and restart from the beginning with the same seed when shown again. A scene that stays visible keeps running. Effect controls apply to all scenes.
@@ -56,7 +60,10 @@ Plain arrows do not change motion. The default global brightness is about 4.76x 
 
 ## Command line
 
+Run `Noctilume.exe --help` or `Noctilume.exe -h` in a terminal to print all controls and options without starting the animation.
+
 ```bat
+Noctilume.exe --help
 Noctilume.exe --windowed --seed=42
 Noctilume.exe --aurora
 Noctilume.exe --black
@@ -64,6 +71,7 @@ Noctilume.exe --black
 
 | Option | Behavior |
 | --- | --- |
+| `--help`, `-h` | Print keyboard and mouse controls and command-line options to standard output, then exit |
 | `--windowed` | Open a resizable window |
 | `--seed=42` | Set a decimal 32-bit seed |
 | `--aurora` | Keep both aurora layers at full overall strength while local waves continue |
@@ -73,13 +81,19 @@ The primary display uses the supplied seed. Each additional display derives a di
 
 ## Visual tour
 
-A lone comet drifts across a fixed view. With multiple comets, the camera follows the visible group with limited zoom-out. Heavier comets shine brighter and have thicker heads and tails. As a comet speeds up, its entire trail fades more slowly. When it slows down, the trail fades faster. A comet is replaced only after its entire glow leaves the screen and its velocity points along a path that misses the view. Returning comets keep their trajectories and trails.
+The camera starts stationary at 1x, the closest view. Eight steps out reach 0.5x and fourteen reach 0.3x. Tracking gives the group room to move before panning, limits speed and acceleration and gently coasts to a stop when switched off. It favors the largest local group, with smaller preferences for mass and the current group. Zoom is always manual. Comet thickness scales with the fourth root of zoom. Resetting after a pan restarts the comets at the original center.
+
+Comets keep interacting beyond the widest view. Once a departing comet and its entire trail have left the current view, a 5–8 second countdown runs on the comet clock. A return cancels it. When coverage falls below the target, an incoming comet can join from beyond the edge, usually heading toward the group. Targets of 3–5 allow one spare and higher targets allow two, up to 100 bodies total. Solo and binary modes have no spares. A returning comet stays in the simulation. The next permanent departure uses up a spare before another replacement launches. The gravity multiplier depends on the target count, so adding a spare changes attraction only through its own mass.
+
+Heavier comets shine brighter and have thicker heads and tails. As a comet speeds up, its entire trail fades more slowly. When it slows down, the trail fades faster.
 
 Comets start evenly spaced around the OKLCH color wheel. Each added or replacement comet takes the midpoint of the widest gap between the remaining hues. The whole palette rotates together so the colors stay separated.
 
 The Barnes-Hut algorithm calculates nearby attractions individually and treats each distant group as a single body at its center of mass. Gravity follows the inverse-square law outside a small core. Inside the core, acceleration falls linearly toward zero to keep close encounters stable. Larger groups share a fixed budget of trail segments, so individual trails shorten as the count rises.
 
-Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Two aurora curtains drift independently. Waves of light travel along their folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.
+Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Stars and clouds pan at 5% of camera motion and auroras at 10%. Their zoom factors are the camera zoom raised to 0.05 and 0.15 respectively. Active fireworks stay anchored in comet space.
+
+Each aurora has two independently animated curtains. Neighboring auroras drift through a stationary view about 10–20 minutes apart at normal speed, with occasional gaps of open sky. Waves of light travel along their folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.
 
 Fireworks include peony shells, chrysanthemum spokes, willow streamers, palm fronds, rings, splitting crossettes, sequential bouquets, rocket fans and weaving fish. The [PBS fireworks guide](https://www.pbs.org/a-capitol-fourth/fireworks-fun/firework-names/) illustrates several of these shapes. Scheduled displays cycle through all nine styles in a seeded shuffle. Each comet can independently trigger a burst on a sharp turn, including simultaneous turns.
 
@@ -116,7 +130,8 @@ The matching changelog section becomes the release description.
 | Location | Responsibility |
 | --- | --- |
 | `src/main.cpp` | Window, input, timing and application lifecycle |
-| `src/simulation/scene.cpp` | Gravity, framing, stars, aurora and event scheduling |
+| `src/simulation/scene.cpp` | Gravity, camera, comet population and event scheduling |
+| `src/simulation/sky.cpp` | Stars, nebulae and drifting auroras |
 | `src/simulation/fireworks.cpp` | Firework shapes and trajectories |
 | `src/simulation/math.h` | Shared random and color helpers |
 | `src/simulation/scene.h` | Scene state and fixed frame buffers |

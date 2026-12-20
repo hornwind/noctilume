@@ -42,17 +42,23 @@ XMFLOAT3 blend(XMFLOAT3 a, XMFLOAT3 b, float t) {
 }
 }
 
+XMFLOAT2 fireworkOffset(uint32_t key, unsigned styleIndex) {
+    const auto shape = styles[styleIndex].shape;
+    const bool gold = shape == Shape::willow || shape == Shape::palm;
+    return {1.18f*unit(key+2)-.59f, shape == Shape::rockets ? -.64f :
+            gold ? .21f : .76f*unit(key+3)-.38f};
+}
+
 void firework(Frame& frame, double age, float aspect, uint32_t key, float brightness,
-              double colorTime, unsigned styleIndex, const XMFLOAT2* origin) {
+              double colorTime, unsigned styleIndex, XMFLOAT2 center,
+              float zoom, bool turn, bool downward) {
     const float u = float(age / (12. + 18.*unit(key)));
     if (u <= 0 || u >= 1) return;
     const auto& style = styles[styleIndex];
     const auto shape = style.shape;
     const bool fan = shape == Shape::rockets;
     const bool gold = shape == Shape::willow || shape == Shape::palm;
-    const XMFLOAT2 center = origin ? *origin : XMFLOAT2{
-        1.18f*unit(key+2)-.59f, fan ? -.64f : gold ? .21f : .76f*unit(key+3)-.38f};
-    const float scale = (origin ? .76f : 1.f)*(.83f + .32f*unit(key+8));
+    const float scale = zoom*(turn ? .76f : 1.f)*(.83f + .32f*unit(key+8));
     const auto spark = [&](XMFLOAT2 p, float r, XMFLOAT3 rgb, float light) {
         if (light <= .00001f) return;
         const float x = center.x + p.x*scale/aspect, y = center.y + p.y*scale;
@@ -65,7 +71,7 @@ void firework(Frame& frame, double age, float aspect, uint32_t key, float bright
     const auto accent = colors[(hue+2+mix(key+12)%6)%std::size(colors)];
     const auto ambient = tint(colorTime + 540.*unit(key+13));
     const float rotation = tau*unit(key+14);
-    const float direction = origin && center.y > .38f ? -1.f : 1.f;
+    const float direction = downward ? -1.f : 1.f;
     const float ringTilt = .58f + .42f*unit(key+15);
     const float drift = (unit(key+16)-.5f)*.16f;
     spark({0,0},.072f,blend(primary,colors[3],.65f),.032f*fade(u*24)*fade(1-u*6));

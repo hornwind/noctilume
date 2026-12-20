@@ -29,16 +29,18 @@ struct Screen {
 };
 
 struct State {
-    bool windowed{}, black{}, locked{}, displayOff{};
+    bool help{}, windowed{}, black{}, locked{}, displayOff{};
     bool layoutChanged = true, selectionChanged = true, resetClock = true;
     size_t selected = 0;
     std::vector<std::unique_ptr<Screen>> screens;
     scene::Effects effects;
     static constexpr int defaultExposure = 9;
     int exposure = defaultExposure, colorRate = 0;
+    int wheelRemainder = 0;
     WPARAM held = 0;
     bool adjusted = false;
     WPARAM arrowOwner[4]{};
+    WPARAM stepOwner[4]{};
     uint32_t seed = GetTickCount();
 } state;
 
@@ -57,6 +59,9 @@ void syncControls() {
         if (!screen->simulation) continue;
         screen->effects.cometCount = state.effects.cometCount;
         screen->effects.fireworkRateStep = state.effects.fireworkRateStep;
+        screen->effects.tracking = state.effects.tracking;
+        screen->effects.zoomStep = state.effects.zoomStep;
+        screen->effects.cameraReset = state.effects.cameraReset;
         for (auto key : {'C','S','A','F'}) {
             const auto& input = *effectFor(key);
             auto& effect = *effectFor(key,screen->effects);
@@ -67,11 +72,23 @@ void syncControls() {
     }
 }
 
+void adjustZoom(int steps) {
+    auto& zoom = state.effects.zoomStep;
+    const int next = std::clamp(zoom + steps,-scene::Effects::zoomSteps,0);
+    if (zoom == next) return;
+    zoom = next;
+    syncControls();
+}
+
 void resetControls() {
     state.exposure = State::defaultExposure;
     state.colorRate = 0;
     state.effects.cometCount = scene::defaultComets;
     state.effects.fireworkRateStep = 0;
+    state.effects.tracking = false;
+    state.effects.zoomStep = 0;
+    state.wheelRemainder = 0;
+    ++state.effects.cameraReset;
     state.held = 0;
     for (auto key : {'C','S','A','F'}) {
         auto& effect = *effectFor(key);
@@ -105,12 +122,52 @@ void options() {
     if (!args) throw Failure{E_FAIL,L"Read command line"};
     for (int i = 1; i < count; ++i) {
         const std::wstring_view arg(args[i]);
-        if (arg == L"--windowed") state.windowed = true;
+        if (arg == L"--help" || arg == L"-h") state.help = true;
+        else if (arg == L"--windowed") state.windowed = true;
         else if (arg == L"--black") state.black = true;
         else if (arg == L"--aurora") state.effects.fullAurora = true;
         else if (arg.starts_with(L"--seed=")) state.seed = wcstoul(args[i]+7,nullptr,10);
     }
     LocalFree(args);
+}
+
+int printHelp() {
+    static constexpr char help[] =
+        "Noctilume.exe [options]\r\n"
+        "\r\nOptions\r\n"
+        "  -h, --help          Show this help and exit\r\n"
+        "  --windowed          Open a resizable window instead of fullscreen\r\n"
+        "  --seed=N            Set a decimal 32-bit seed (example: --seed=42)\r\n"
+        "  --aurora            Keep both aurora layers at full strength\r\n"
+        "  --black             Present black frames for benchmarking\r\n"
+        "\r\nCamera and display\r\n"
+        "  T                   Toggle comet group tracking\r\n"
+        "  + / - or wheel      Zoom in / out (0.3x to 1x)\r\n"
+        "  Home                Return to 1x zoom\r\n"
+        "  1-9 / 0             Show one display / all displays (fullscreen only)\r\n"
+        "\r\nEffects\r\n"
+        "  Tap C, S, A or F    Toggle comets, stars, aurora or fireworks\r\n"
+        "  Hold one of these keys and press:\r\n"
+        "    Up / Down         Brighten / dim that effect\r\n"
+        "    Right / Left      Speed up / slow down that effect\r\n"
+        "  Hold C with 1-9     Set the comet count directly\r\n"
+        "  Hold C with + or -  Raise / lower the comet count (1 to 100)\r\n"
+        "  Hold F with + or -  Raise / lower the scheduled firework rate (0.25x to 4x)\r\n"
+        "\r\nGlobal controls\r\n"
+        "  Up / Down           Brighten / dim the scene\r\n"
+        "  Right / Left        Speed up / slow down palette changes\r\n"
+        "  R                   Reset camera and effects to defaults\r\n"
+        "  Esc                 Exit\r\n";
+
+    // Keep redirected stdout intact. A GUI launch may need the shell's console.
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE || GetFileType(out) == FILE_TYPE_UNKNOWN) {
+        if (!AttachConsole(ATTACH_PARENT_PROCESS)) return 1;
+        out = GetStdHandle(STD_OUTPUT_HANDLE);
+    }
+    constexpr DWORD size = sizeof(help) - 1;
+    DWORD written = 0;
+    return WriteFile(out,help,size,&written,nullptr) && written == size ? 0 : 1;
 }
 
 LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
@@ -121,18 +178,42 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     auto* screen = reinterpret_cast<Screen*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if (!screen) return DefWindowProcW(hwnd,msg,w,l);
     switch (msg) {
+    case WM_MOUSEWHEEL: {
+        // High-resolution wheels can send a fraction of a notch per message.
+        const int delta = state.wheelRemainder + GET_WHEEL_DELTA_WPARAM(w);
+        state.wheelRemainder = delta % WHEEL_DELTA;
+        adjustZoom(delta / WHEEL_DELTA);
+        return 0;
+    }
     case WM_KEYDOWN: {
         if (w >= VK_NUMPAD0 && w <= VK_NUMPAD9) w = '0' + w - VK_NUMPAD0;
         // VK_OEM_PLUS is the same key with or without Shift on US and RU layouts.
         const int step = (w == VK_OEM_PLUS || w == VK_ADD) ? 1 :
                          (w == VK_OEM_MINUS || w == VK_SUBTRACT) ? -1 : 0;
-        if (state.held == 'C' && step) {
-            setCometCount(int(state.effects.cometCount)+step);
-        } else if (state.held == 'F' && step) {
-            state.adjusted = true;
-            auto& rate = state.effects.fireworkRateStep;
-            rate = std::clamp(rate+step,-scene::maxFireworkRateStep,scene::maxFireworkRateStep);
-            state.effects.fireworks.setEnabled(true);
+        if (step) {
+            // Releasing C or F while holding +/- must not start zooming.
+            const int index = (w == VK_ADD || w == VK_SUBTRACT ? 2 : 0) + (step < 0);
+            auto& owner = state.stepOwner[index];
+            if (!(l & (1L << 30))) owner = state.held;
+            if (owner != state.held) return 0;
+            if (owner == 'C') {
+                setCometCount(int(state.effects.cometCount)+step);
+            } else if (owner == 'F') {
+                state.adjusted = true;
+                auto& rate = state.effects.fireworkRateStep;
+                rate = std::clamp(rate+step,-scene::maxFireworkRateStep,scene::maxFireworkRateStep);
+                state.effects.fireworks.setEnabled(true);
+                syncControls();
+            } else if (!owner) {
+                adjustZoom(step);
+            }
+        } else if (w == 'T' || w == VK_HOME) {
+            if (l & (1L << 30)) return 0;
+            if (w == 'T') state.effects.tracking = !state.effects.tracking;
+            else {
+                state.effects.zoomStep = 0;
+                state.wheelRemainder = 0;
+            }
             syncControls();
         } else if (w >= '0' && w <= '9') {
             if (l & (1L << 30)) return 0;
@@ -175,6 +256,7 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_KILLFOCUS:
         state.held = 0;
+        state.wheelRemainder = 0;
         return 0;
     case WM_SETCURSOR:
         if (!state.windowed) { SetCursor(nullptr); return TRUE; }
@@ -291,7 +373,7 @@ void run(Renderer& renderer) {
     Handle timer{CreateWaitableTimerW(nullptr,FALSE,nullptr)};
     if (!timer.value) throw Failure{E_FAIL,L"Create frame timer"};
     static scene::Frame frame; // Fixed particle pool exceeds the default thread stack.
-    auto last = Clock::now(), deadline = last, report = last;
+    auto lastFrame = Clock::now(), deadline = lastFrame, report = lastFrame;
     unsigned frames = 0;
     float brightness = std::exp2(state.exposure * .25f);
     bool due = true;
@@ -326,7 +408,7 @@ void run(Renderer& renderer) {
             continue;
         }
         if (state.resetClock) {
-            deadline = last = report = Clock::now();
+            deadline = lastFrame = report = Clock::now();
             frames = 0;
             due = true;
             state.resetClock = false;
@@ -345,13 +427,13 @@ void run(Renderer& renderer) {
         if (interrupted) continue;
 
         const auto now = Clock::now();
-        const auto delta = now-last;
+        const auto delta = now-lastFrame;
         const double dt = delta < milliseconds(250) ? duration<double>(delta).count() : 0.;
         const float smoothing = float(1. - std::exp(-dt * 8.));
         const double rate = std::exp2(state.colorRate * .5);
         const float target = std::exp2(state.exposure * .25f);
         brightness = std::lerp(brightness, target, smoothing);
-        last = now;
+        lastFrame = now;
         for (auto& screen : state.screens) {
             if (!needsFrame(*screen)) continue;
             if (!state.black && !idle) {
@@ -369,8 +451,9 @@ void run(Renderer& renderer) {
         ++frames;
         const double interval = duration<double>(now-report).count();
         if (interval >= 5.) {
-            wchar_t line[160];
-            swprintf_s(line,L"Noctilume  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  fireworks %.2fx  seed %u\n",
+            wchar_t line[192];
+            swprintf_s(line,L"Noctilume  %ls  zoom %.2fx  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  fireworks %.2fx  seed %u\n",
+                       state.effects.tracking ? L"tracking" : L"fixed",state.effects.targetZoom(),
                        frames/interval,1000.*interval/frames,brightness,rate,
                        state.effects.comets.enabled ? state.effects.cometCount : 0u,
                        state.effects.fireworks.enabled ? state.effects.fireworkRate() : 0.,state.seed);
@@ -395,6 +478,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     try {
         options();
+        if (state.help) return printHelp();
         WNDCLASSW wc{};
         wc.lpfnWndProc = procedure;
         wc.hInstance = instance;

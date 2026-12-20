@@ -5,7 +5,8 @@ if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 find_program(FXC fxc HINTS "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64" REQUIRED)
-add_executable(Noctilume WIN32 src/main.cpp src/renderer/renderer.cpp src/simulation/scene.cpp src/simulation/fireworks.cpp)
+add_executable(Noctilume WIN32 src/main.cpp src/renderer/renderer.cpp
+    src/simulation/scene.cpp src/simulation/sky.cpp src/simulation/fireworks.cpp)
 foreach(stage IN ITEMS vs particle ps aurora nebula)
     set(profile vs_5_0)
     if(stage STREQUAL "ps" OR stage STREQUAL "aurora" OR stage STREQUAL "nebula")

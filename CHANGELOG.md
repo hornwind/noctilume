@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.0] - 2026-12-20
+
+The camera now starts at a fixed 1× view. Comets can travel across the sky and leave the frame without moving the camera or changing the zoom.
+
+### Camera and controls
+
+- Press **T** to follow a group of comets. Each display tracks its own group and favors the current one when two groups are similar in size. Turn tracking off to coast to a stop at the current zoom.
+- Use **+** and **−** or the mouse wheel to zoom between 0.3× and 1×. **Home** restores 1× without changing tracking. **R** resets the camera and effects.
+- Run `Noctilume.exe --help` or `Noctilume.exe -h` to print all controls and command-line options in the terminal without starting the animation.
+
+### Comets
+
+- Comets continue to interact beyond the screen and can return with their trails intact. Replacements fly in from beyond the edge, usually toward the group.
+- The selected count is now a target. If a comet keeps moving away for 5–8 seconds of simulation time after its trail disappears, another can enter while the first is still active. Targets of 3–5 allow one extra comet and higher targets allow two, up to 100 total. Solo and binary modes keep their exact counts.
+
+### Sky and fireworks
+
+- Stars, nebulae and auroras move at different rates as the camera travels, giving the sky depth. Fireworks stay anchored to their launch locations, including bursts triggered by comet turns.
+- New auroras drift into view roughly every 10–20 minutes at normal speed, even with a stationary camera. Gaps between them reveal stretches of open sky.
+
 ## [0.2.0] - 2026-12-20
 
 Noctilume now supports AMD integrated graphics, including Ryzen APUs, alongside Intel integrated graphics.

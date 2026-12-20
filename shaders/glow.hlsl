@@ -26,7 +26,9 @@ Interpolants particleMain(float2 center : POSITION, float2 radius : TEXCOORD0,
     Interpolants output;
     output.uv = float2(index & 1, index >> 1) * 2 - 1;
     output.position = float4(center + output.uv * radius, 0, 1);
-    output.cloud = float3(center, radius.y);
+    // A remnant's tint is constant apart from gain. Its screen position
+    // changes during camera motion and cannot seed the gas pattern.
+    output.cloud = float3(color.rg / max(dot(color, 1.0.xxx), 1e-12), radius.y);
     output.color = color;
     return output;
 }
