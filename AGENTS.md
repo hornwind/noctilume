@@ -40,10 +40,13 @@ active displays when estimating total work and memory.
   resource creation in steady-state frames. Minimize system calls. Prefer compact
   data and auto-vectorization. Profile before adding intrinsics, workers or LUTs.
   Keep motion time-based and geometry finite across long runs and resume.
-- **Intel iGPU only.** Enumerate by minimum power, reject software adapters,
-  verify Intel vendor `0x8086`, matching DXCore LUID, integrated status and
-  feature level ≥ 11_0. Fail with diagnostics if unavailable. Never fall back to
-  WARP or a discrete GPU. Windows may route presentation through another GPU.
+- **Prefer integrated graphics.** Enumerate by minimum power. Use Intel
+  (`0x8086`) or AMD (`0x1002`) integrated graphics. Allow a discrete GPU of any
+  vendor only when DXGI reports exactly one non-software adapter and enumeration
+  is complete. Count adapters before filtering by vendor or capability. Verify
+  DXCore hardware status, matching LUID, integration status and feature level
+  ≥ 11_0. Never use WARP. Fail with diagnostics if no eligible GPU works.
+  Windows may route presentation through another GPU.
 - **Bound pixel work.** Preserve aspect ratio and the 1920×1080 per-surface
   render cap independently of desktop resolution. Batch curves, instance lights,
   minimize overdraw and state changes. Use local analytical glow and build-time
@@ -59,7 +62,8 @@ Engineering targets, not measured results. Balanced aims for ≤64 MiB private
 process memory (track GPU allocations separately), <1% average total CPU usage,
 ≤10 draw calls per frame and ≤2–3 W extra CPU package power. If adding Eco,
 target 24 FPS, at most 1280×720 and ≤1–1.5 W extra. Avoid sustained discrete
-GPU activity and noticeable fan increases.
+GPU activity on hybrid systems and noticeable fan increases. On discrete-only
+systems, measure GPU power separately from CPU package power.
 
 For code or shader changes, use an x64 VS 2022 Developer Command Prompt with
 MSVC, Windows SDK FXC, CMake ≥3.24 and Ninja. Configure once, then build.

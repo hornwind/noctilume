@@ -11,6 +11,19 @@ Renderer::Renderer() {
     Ptr<IDXCoreAdapterFactory> core;
     check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), L"Create DXGI factory");
     check(DXCoreCreateAdapterFactory(IID_PPV_ARGS(&core)), L"Create DXCore factory");
+    const auto tryDevice = [this](IDXGIAdapter1* adapter, const DXGI_ADAPTER_DESC1& desc) {
+        constexpr D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+        if (FAILED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION,
+            &device, nullptr, &context))) return false;
+        OutputDebugStringW(desc.Description);
+        OutputDebugStringW(L"\n");
+        return true;
+    };
+    Ptr<IDXGIAdapter1> discrete;
+    DXGI_ADAPTER_DESC1 discreteDesc{};
+    UINT hardwareCount = 0;
+    bool inventoryComplete = true;
     for (UINT i = 0;; ++i) {
         Ptr<IDXGIAdapter1> adapter;
         const auto hr = factory->EnumAdapterByGpuPreference(i,
@@ -18,26 +31,34 @@ Renderer::Renderer() {
         if (hr == DXGI_ERROR_NOT_FOUND) break;
         check(hr, L"Enumerate graphics adapters");
         DXGI_ADAPTER_DESC1 desc{};
-        if (FAILED(adapter->GetDesc1(&desc)) || desc.VendorId != 0x8086 ||
-            (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+        if (FAILED(adapter->GetDesc1(&desc))) {
+            inventoryComplete = false;
+            continue;
+        }
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        // Count before filtering so an unverified second GPU blocks discrete use.
+        ++hardwareCount;
         Ptr<IDXCoreAdapter> candidate;
-        bool integrated = false;
+        bool hardware = false, integrated = false;
         LUID id{};
         if (FAILED(core->GetAdapterByLuid(desc.AdapterLuid, IID_PPV_ARGS(&candidate))) ||
+            FAILED(candidate->GetProperty(DXCoreAdapterProperty::IsHardware, &hardware)) ||
             FAILED(candidate->GetProperty(DXCoreAdapterProperty::IsIntegrated, &integrated)) ||
             FAILED(candidate->GetProperty(DXCoreAdapterProperty::InstanceLuid, &id)) ||
-            !integrated || id.LowPart != desc.AdapterLuid.LowPart ||
+            !hardware || id.LowPart != desc.AdapterLuid.LowPart ||
             id.HighPart != desc.AdapterLuid.HighPart) continue;
-        constexpr D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-        if (SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-            D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION,
-            &device, nullptr, &context))) {
-            OutputDebugStringW(desc.Description);
-            OutputDebugStringW(L"\n");
-            break;
+        if (integrated) {
+            if ((desc.VendorId == 0x8086 || desc.VendorId == 0x1002) &&
+                tryDevice(adapter.Get(), desc)) break;
+        } else if (hardwareCount == 1) {
+            discrete = adapter;
+            discreteDesc = desc;
         }
     }
-    if (!device) throw Failure{DXGI_ERROR_UNSUPPORTED, L"No verified Intel integrated GPU with D3D11 support"};
+    if (!device && inventoryComplete && hardwareCount == 1 && discrete)
+        tryDevice(discrete.Get(), discreteDesc);
+    if (!device) throw Failure{DXGI_ERROR_UNSUPPORTED,
+        L"D3D11 requires a verified Intel or AMD integrated GPU or a sole discrete GPU"};
 
     D3D11_RASTERIZER_DESC rs{};
     rs.FillMode = D3D11_FILL_SOLID;

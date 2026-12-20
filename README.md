@@ -4,7 +4,7 @@ Noctilume is a silent ambient animation for Windows 11. Up to 100 comets move be
 
 ## Quick start
 
-On a [compatible Intel integrated GPU](#requirements), run `Noctilume.exe` for borderless fullscreen on every active display. In Windows, choose **Extend** to give each monitor its own animation. Duplicated displays share one image. Press **Escape** to exit. Use `--windowed` for a single resizable window with frame statistics, the comet count and the seed in its title.
+On a [supported system](#requirements), run `Noctilume.exe` for borderless fullscreen on every active display. In Windows, choose **Extend** to give each monitor its own animation. Duplicated displays share one image. Press **Escape** to exit. Use `--windowed` for a single resizable window with frame statistics, the comet count and the seed in its title.
 
 The built executable embeds its shaders and uses the static C++ runtime. It can run independently on a compatible machine.
 
@@ -86,10 +86,10 @@ Fireworks include peony shells, chrysanthemum spokes, willow streamers, palm fro
 ## Requirements
 
 - Windows 11 x64 with an AVX2-capable CPU for Release builds
-- Intel integrated GPU with Direct3D 11 feature level 11_0 or higher and DXCore support
-- A graphics driver that exposes the integrated adapter identity through DXCore
+- An Intel or AMD integrated GPU, or a discrete GPU of any vendor if it is the only hardware graphics adapter Windows reports
+- Direct3D 11 feature level 11_0 or higher and a driver that exposes adapter identity and integration status through DXCore
 
-The app stops with a diagnostic if it cannot verify a suitable Intel integrated adapter. There is no WARP or discrete-GPU fallback. Windows may still route presentation through another GPU on hybrid systems.
+At startup, Noctilume checks adapters in minimum-power order. On systems with multiple GPUs, it renders only on a verified Intel or AMD integrated GPU. If verification or device creation fails for every eligible GPU, the app stops with a diagnostic. It never uses WARP. Windows may still route presentation through another GPU on hybrid systems.
 
 ## Build
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0] - 2026-12-20
+
+Noctilume now supports AMD integrated graphics, including Ryzen APUs, alongside Intel integrated graphics.
+
+### GPU selection
+
+- On systems with multiple GPUs, Noctilume uses only a verified Intel or AMD integrated GPU. If none is available, the app stops with a diagnostic.
+- A discrete GPU from any vendor is supported when it is the only hardware graphics adapter Windows reports. Software adapters such as WARP are excluded.
+
+The same Windows x64 executable supports all configurations. Windows 11, an AVX2-capable CPU, Direct3D feature level 11_0 or higher and DXCore support are still required.
+
 ## [0.1.0] - 2026-12-19
 
 Noctilume is a silent, real-time night sky animation for dark rooms.
