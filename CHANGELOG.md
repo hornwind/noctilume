@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.1] - 2026-12-20
+
+- Fixed an issue that caused the aurora to drift out of view with comet tracking off. The two curtains can now spread farther apart while each stays within a quarter screen of its starting position.
+- With comet tracking on, auroras still drift across the sky. Switching modes blends the two views over two seconds.
+
 ## [0.3.0] - 2026-12-20
 
 The camera now starts at a fixed 1× view. Comets can travel across the sky and leave the frame without moving the camera or changing the zoom.

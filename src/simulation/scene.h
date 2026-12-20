@@ -31,7 +31,7 @@ struct Comet {
     uint64_t reserveAt{};
 };
 constexpr int curtainSegments = 320;
-constexpr int maxCurtains = 8, starCopies = 4;
+constexpr int maxCurtains = 10, starCopies = 4; // Four sky patches plus the fixed pair during a crossfade.
 constexpr int maxSamples = 6;
 constexpr int starCount = 80;
 constexpr int turnCapacity = 32;
@@ -66,6 +66,7 @@ struct Effects {
     Effect comets, stars, aurora, fireworks;
     unsigned cometCount = defaultComets;
     bool tracking = false;
+    bool trackingComets() const { return tracking && comets.enabled; }
     static constexpr float minZoom = .3f;
     static constexpr int zoomSteps = 14;
     int zoomStep = 0;
@@ -98,6 +99,7 @@ class Scene {
     DirectX::XMFLOAT2 focus{}, panVelocity{};
     double originX{}, originY{};
     float zoom = 1.f, groupDelay{};
+    float auroraTracking{};
     unsigned cameraReset{};
     void updateCamera(float aspect, const Effects& effects, float dt);
     void selectGroup();

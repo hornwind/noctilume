@@ -188,44 +188,58 @@ void curtain(Frame& f, const CurtainView& view, const Effect& sky, float brightn
 }
 
 void Scene::drawAurora(Frame& f, const Effect& sky, float aspect, float brightness, bool full) const {
-    // Seed each patch by its location. Drift by one column in 15 minutes
-    // on average. Jittering the centers gives 10–20 minute intervals and
-    // leaves occasional stretches of open sky without a transition timer.
-    constexpr double pitch = 4.2, rowPitch = 2.85;
     const double scale = std::pow(double(zoom),.15);
     const double width = std::max(1.,double(aspect));
-    const double x = .10*(originX+focus.x)/width + sky.seconds*(pitch/900.);
-    const double y = .10*(originY+focus.y);
     const double raySlope = .085*std::sin(.054*sky.seconds);
-    const auto column = std::llround(x/pitch);
-    const auto row = std::llround(y/rowPitch);
-    // At 0.3x zoom each view extends <= 1.20 units from its center.
-    // Two columns apart are >= 7 units, two rows apart >= 5.06.
-    // Even including all folds and rays only 2x2 patches can intersect.
-    static_assert(Effects::minZoom >= .3f && 2*rowPitch-.64 > 2*1.20+.85+1.72);
-    static_assert(maxCurtains >= 2*2*2);
-    for (auto i = column-1; i <= column+1; ++i) {
-        const auto key = mix(seed+uint32_t(i));
-        const double jitter = i == 0 ? 0. : 1.4*(unit(key)-.5);
-        const double dx = (double(i)*pitch+jitter-x)*width;
+    const auto drawSheet = [&](double dx, double dy, int layer, uint32_t key, float weight) {
         // .257 for lateral folds plus .102 for the longest tilted ray.
         const double reach = aspect/scale + .36;
-        if (std::abs(dx) > 1.28*width+reach) continue;
+        if (std::abs(dx) > 1.28*width+reach) return;
         // Keep one extra column at either side for silhouette feathering.
         const auto index = [&](double edge) {
             return .5*curtainSegments*(1.+(edge-dx)/(1.28*width));
         };
         const int begin = std::max(0,int(std::floor(index(-reach)))-1);
         const int end = std::min(curtainSegments,int(std::ceil(index(reach)))+1);
+        const CurtainView view{width,dx,dy,scale/aspect,scale,raySlope,begin,end};
+        curtain(f,view,sky,brightness*weight,layer,mix(key+324+layer),full);
+    };
+
+    const float tracking = fade(auroraTracking);
+    if (tracking < 1.f) {
+        // One screen spans two units. Even at 1x each sheet's offset stays
+        // within a quarter screen: hypot(.30 + .18, .10) < .5.
+        const double sway = .30*std::sin(.015*sky.seconds);
+        const double split = .18*std::sin(.022*sky.seconds);
+        const double lift = .05*(1.-std::cos(.022*sky.seconds));
+        drawSheet((sway+split)*aspect, lift,0,seed,1.f-tracking);
+        drawSheet((sway-split)*aspect,-lift,1,seed,1.f-tracking);
+        if (tracking == 0.f) return;
+    }
+
+    // Seed each patch by its location. Drift by one column in 15 minutes
+    // on average. Jittering the centers gives 10–20 minute intervals and
+    // leaves occasional stretches of open sky without a transition timer.
+    constexpr double pitch = 4.2, rowPitch = 2.85;
+    const double x = .10*(originX+focus.x)/width + sky.seconds*(pitch/900.);
+    const double y = .10*(originY+focus.y);
+    const auto column = std::llround(x/pitch);
+    const auto row = std::llround(y/rowPitch);
+    // At 0.3x zoom each view extends <= 1.20 units from its center.
+    // Two columns apart are >= 7 units, two rows apart >= 5.06.
+    // Even including all folds and rays only 2x2 patches can intersect.
+    static_assert(Effects::minZoom >= .3f && 2*rowPitch-.64 > 2*1.20+.85+1.72);
+    static_assert(maxCurtains >= 2*2*2 + 2);
+    for (auto i = column-1; i <= column+1; ++i) {
+        const auto key = mix(seed+uint32_t(i));
+        const double jitter = i == 0 ? 0. : 1.4*(unit(key)-.5);
+        const double dx = (double(i)*pitch+jitter-x)*width;
         for (auto j = row-1; j <= row+1; ++j) {
             const auto patch = mix(key+uint32_t(j));
             const double dy = double(j)*rowPitch-y + (i || j ? .64*(unit(patch)-.5) : 0.);
             if (dy > 1./scale+.85 || dy < -1./scale-1.72) continue;
-            const CurtainView view{width,dx,dy,scale/aspect,scale,raySlope,begin,end};
-            for (int layer = 0; layer < 2; ++layer) {
-                const auto sheet = mix((i || j ? patch : seed)+324+layer);
-                curtain(f,view,sky,brightness,layer,sheet,full);
-            }
+            for (int layer = 0; layer < 2; ++layer)
+                drawSheet(dx,dy,layer,i || j ? patch : seed,tracking);
         }
     }
 }

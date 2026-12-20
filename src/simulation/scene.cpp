@@ -314,7 +314,7 @@ void Scene::updateCamera(float aspect, const Effects& effects, float dt) {
     zoom = std::lerp(zoom,target,1.f-std::exp(-4.f*dt));
     if (std::abs(zoom-target) < .00001f) zoom = target;
     XMFLOAT2 desired{};
-    if (effects.tracking && effects.comets.enabled) {
+    if (effects.trackingComets()) {
         groupDelay -= dt;
         if (groupDelay <= 0.f) {
             selectGroup();
@@ -531,6 +531,7 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
         focus = panVelocity = {};
         originX = originY = 0.;
         zoom = 1.f;
+        auroraTracking = 0.f;
     }
     if (targetCount != requested) {
         if (std::min(targetCount,requested) <= 2) bodies.restart = true;
@@ -578,6 +579,11 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
 
     auto& skyEffect = effects.aurora;
     if (skyEffect.enabled) {
+        // Crossfade in real time even when the aurora clock runs slowly.
+        const float target = effects.trackingComets() ? 1.f : 0.f;
+        const float step = float(dt * .5);
+        auroraTracking = skyEffect.restart ? target
+            : auroraTracking + std::clamp(target-auroraTracking,-step,step);
         skyEffect.update(dt,paletteDelta,smoothing);
         drawAurora(f,skyEffect,aspect,brightness,effects.fullAurora);
     }

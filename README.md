@@ -91,9 +91,11 @@ Comets start evenly spaced around the OKLCH color wheel. Each added or replaceme
 
 The Barnes-Hut algorithm calculates nearby attractions individually and treats each distant group as a single body at its center of mass. Gravity follows the inverse-square law outside a small core. Inside the core, acceleration falls linearly toward zero to keep close encounters stable. Larger groups share a fixed budget of trail segments, so individual trails shorten as the count rises.
 
-Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Stars and clouds pan at 5% of camera motion and auroras at 10%. Their zoom factors are the camera zoom raised to 0.05 and 0.15 respectively. Active fireworks stay anchored in comet space.
+Each of the 80 stars has its own color and lifetime. Smaller stars last longer. As a star fades, it flares and leaves a cloud that expands and dissipates. Stars and clouds pan at 5% of camera motion. Their zoom factor is the camera zoom raised to 0.05, while the aurora uses 0.15. Active fireworks stay anchored in comet space.
 
-Each aurora has two independently animated curtains. Neighboring auroras drift through a stationary view about 10–20 minutes apart at normal speed, with occasional gaps of open sky. Waves of light travel along their folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.
+By default, the two aurora curtains sway and spread apart. Each stays within a quarter screen of its starting position. While the camera tracks comets, auroras pan at 10% of camera motion and drift through the view, occasionally leaving open sky. Switching modes blends the two views over two seconds.
+
+Waves of light travel along the folds, lifting clusters of fine green rays into a diffuse upper glow. The [NOAA aurora tutorial](https://www.spaceweather.gov/content/aurora-tutorial) shows the natural forms that inspired the animation.
 
 Fireworks include peony shells, chrysanthemum spokes, willow streamers, palm fronds, rings, splitting crossettes, sequential bouquets, rocket fans and weaving fish. The [PBS fireworks guide](https://www.pbs.org/a-capitol-fourth/fireworks-fun/firework-names/) illustrates several of these shapes. Scheduled displays cycle through all nine styles in a seeded shuffle. Each comet can independently trigger a burst on a sharp turn, including simultaneous turns.
 
