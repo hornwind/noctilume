@@ -85,6 +85,10 @@ The camera starts stationary at 1x, the closest view. Eight steps out reach 0.5x
 
 Comets keep interacting beyond the widest view. Once a departing comet and its entire trail have left the current view, a 5–8 second countdown runs on the comet clock. A return cancels it. When coverage falls below the target, an incoming comet can join from beyond the edge, usually heading toward the group. Targets of 3–5 allow one spare and higher targets allow two, up to 100 bodies total. Solo and binary modes have no spares. A returning comet stays in the simulation. The next permanent departure uses up a spare before another replacement launches. The gravity multiplier depends on the target count, so adding a spare changes attraction only through its own mass.
 
+Groups of 3–5 comets start with a wider range of headings. In roughly half of these starts, one comet initially heads against the others before the simulation removes the group's drift. Initial kinetic energy in the center-of-mass frame is set to 30–45% of the magnitude of the gravitational potential energy. This favors repeated encounters while still allowing individual comets to escape.
+
+With a target of 3–8 comets, incoming comets aim near the visible group's center of mass. Their speed relative to that group is 70–95% of the local escape speed estimated from all existing bodies, including those offscreen. If no heads are visible or the group's drift would send the newcomer past the view, it uses the usual direct approach.
+
 Heavier comets shine brighter and have thicker heads and tails. As a comet speeds up, its entire trail fades more slowly. When it slows down, the trail fades faster.
 
 Comets start evenly spaced around the OKLCH color wheel. Each added or replacement comet takes the midpoint of the widest gap between the remaining hues. The whole palette rotates together so the colors stay separated.

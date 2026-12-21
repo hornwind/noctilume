@@ -108,7 +108,7 @@ class Scene {
     uint64_t turnStartTick{};
     void restartFireworks();
     void restartStars();
-    void launch(Comet& body, float angle, float aspect, uint32_t key);
+    void launch(Comet& body, float angle, float aspect, uint32_t key, float tangentOffset);
     void launchIncoming(Comet& body, float aspect, std::span<const Comet> existing);
     std::array<Burst, scheduledCapacity> scheduled{};
     unsigned nextSlot{};

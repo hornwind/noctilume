@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Groups of 3–5 comets now start with more varied headings and speeds that depend on their masses and spacing. This gives them more chances to meet again before drifting apart, without changing gravity.
+- With a target of 3–8 comets, newcomers aim near the visible group's center of mass and adjust their speed to the group's motion and local escape speed. They use a direct approach if the group is out of view or moving too fast for the approach to cross the screen.
+
 ## [0.3.1] - 2026-12-20
 
 - Fixed an issue that caused the aurora to drift out of view with comet tracking off. The two curtains can now spread farther apart while each stays within a quarter screen of its starting position.

@@ -9,6 +9,7 @@ namespace {
 using DirectX::XMFLOAT2;
 constexpr double frequency = 30.;
 constexpr float gravity = .024f;
+constexpr float gravityCore = .105f;
 constexpr float trailFadeRate = 1.4f;
 // Keep light groups gravitationally bound more often without raising peak pull.
 constexpr float minMass = .60f, maxMass = 3.25f;
@@ -74,8 +75,7 @@ public:
             XMFLOAT2 acceleration{};
             const auto attract = [&](float dx, float dy, float distance2, float mass) {
                 // Inverse-square outside the core, linear inside to bound close passes.
-                constexpr float core = .105f;
-                const float r2 = std::max(distance2,core*core);
+                const float r2 = std::max(distance2,gravityCore*gravityCore);
                 const float factor = mass/(r2*std::sqrt(r2));
                 acceleration.x += dx*factor;
                 acceleration.y += dy*factor;
@@ -233,11 +233,11 @@ void Scene::detectTurn(Comet& c, float aspect, double now) {
         break;
     }
 }
-void Scene::launch(Comet& c, float angle, float aspect, uint32_t key) {
+void Scene::launch(Comet& c, float angle, float aspect, uint32_t key, float tangentOffset) {
     const float radius = (.36f + .24f*unit(key))*std::min(1.f,aspect);
     const float speed = cometCount == 1 ? .075f + .045f*unit(key+1)
                                         : .10f + .135f*unit(key+1);
-    const float heading = angle + DirectX::XM_PIDIV2 + .54f*(unit(key+2)-.5f);
+    const float heading = angle + DirectX::XM_PIDIV2 + tangentOffset;
     c.position = {radius*std::cos(angle),radius*std::sin(angle)};
     c.velocity = {speed*std::cos(heading),speed*std::sin(heading)};
     // Favor lighter bodies for night viewing.
@@ -251,34 +251,59 @@ void Scene::launch(Comet& c, float angle, float aspect, uint32_t key) {
     c.trail[0] = c.position;
 }
 
+// Magnitude per unit mass and unit gravity, continuous across the linear core.
+static float potentialKernel(XMFLOAT2 a, XMFLOAT2 b) {
+    const float dx = a.x-b.x, dy = a.y-b.y;
+    const float r2 = dx*dx + dy*dy;
+    return r2 < gravityCore*gravityCore
+        ? (1.5f - .5f*r2/(gravityCore*gravityCore))/gravityCore
+        : 1.f/std::sqrt(r2);
+}
+
 void Scene::launchIncoming(Comet& c, float aspect, std::span<const Comet> existing) {
     const auto key = mix(seed + 712 + maxComets + generation++);
     const float angle = DirectX::XM_2PI*unit(key+5);
-    launch(c,angle,aspect,key);
+    launch(c,angle,aspect,key,.54f*(unit(key+2)-.5f));
     c.hue = chooseHue(existing,c,key+4);
 
     // Shoot through a point near the group, with room for grazing encounters.
-    XMFLOAT2 aim{};
-    unsigned count = 0;
-    for (const auto& other : existing) {
-        if (&other == &c) continue;
-        const float x = (other.position.x-focus.x)*zoom/aspect;
-        const float y = (other.position.y-focus.y)*zoom;
-        if (std::abs(x) > 1 || std::abs(y) > 1) continue;
-        aim.x += x;
-        aim.y += y;
-        ++count;
-    }
-    const float weight = .8f/std::max(1u,count);
-    aim.x = std::clamp(weight*aim.x + .64f*(unit(key+6)-.5f),-.85f,.85f);
-    aim.y = std::clamp(weight*aim.y + .64f*(unit(key+7)-.5f),-.85f,.85f);
     const float x = std::cos(angle), y = std::sin(angle);
     const float edge = 1.06f/std::max(std::abs(x),std::abs(y));
     c.position = {focus.x + x*edge*aspect/zoom,focus.y + y*edge/zoom};
-    const float dx = (aim.x-x*edge)*aspect, dy = aim.y-y*edge;
-    const float speed = std::hypot(c.velocity.x,c.velocity.y)/std::hypot(dx,dy);
-    c.velocity = {dx*speed,dy*speed};
     c.trail[0] = c.position;
+    const bool guided = targetCount >= 3 && targetCount <= 8;
+    XMFLOAT2 aim{}, momentum{};
+    float weightSum = 0, potential = 0;
+    for (const auto& other : existing) {
+        if (&other == &c) continue;
+        // Offscreen bodies contribute to gravity but do not steer the approach.
+        if (guided) potential += other.mass*potentialKernel(c.position,other.position);
+        const float sx = (other.position.x-focus.x)*zoom/aspect;
+        const float sy = (other.position.y-focus.y)*zoom;
+        if (std::abs(sx) > 1 || std::abs(sy) > 1) continue;
+        const float w = guided ? other.mass : 1.f;
+        aim.x += w*sx;
+        aim.y += w*sy;
+        weightSum += w;
+        if (guided) {
+            momentum.x += w*other.velocity.x;
+            momentum.y += w*other.velocity.y;
+        }
+    }
+    const float weight = weightSum > 0 ? .8f/weightSum : 0.f;
+    aim.x = std::clamp(weight*aim.x + .64f*(unit(key+6)-.5f),-.85f,.85f);
+    aim.y = std::clamp(weight*aim.y + .64f*(unit(key+7)-.5f),-.85f,.85f);
+    const float dx = (aim.x-x*edge)*aspect, dy = aim.y-y*edge;
+    const float distance = std::hypot(dx,dy);
+    const float speed = std::hypot(c.velocity.x,c.velocity.y)/distance;
+    if (guided && weightSum > 0) {
+        const float escape = std::sqrt(2.f*gravity*(3.f/targetCount)*potential);
+        const float relative = (.70f + .25f*unit(key+8))*escape/distance;
+        c.velocity = {momentum.x/weightSum + dx*relative,momentum.y/weightSum + dy*relative};
+        if (headingIntoView(c,focus,zoom,aspect)) return;
+    }
+    // Keep a direct entry when the group is absent or drifting past the viewport.
+    c.velocity = {dx*speed,dy*speed};
 }
 
 // Compare local groups in world space at 4 Hz, independent of simulation speed.
@@ -371,6 +396,22 @@ void Scene::updateCamera(float aspect, const Effects& effects, float dt) {
     }
 }
 
+static float groupSpeedScale(std::span<const Comet> group, float totalMass, float attraction, float ratio) {
+    float binding = 0, kinetic = 0;
+    for (size_t i = 0; i < group.size(); ++i) {
+        const auto& a = group[i];
+        for (const auto& b : group.first(i)) {
+            const float masses = a.mass*b.mass;
+            binding += masses*potentialKernel(a.position,b.position);
+            // Pairwise differences exclude center-of-mass motion.
+            const float vx = a.velocity.x-b.velocity.x, vy = a.velocity.y-b.velocity.y;
+            kinetic += masses*(vx*vx + vy*vy);
+        }
+    }
+    kinetic *= .5f/totalMass;
+    return kinetic > 0 ? std::sqrt(ratio*attraction*binding/kinetic) : 1.f;
+}
+
 void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
     const auto comets = activeComets();
     constexpr float dt = .40f / float(frequency);
@@ -381,12 +422,16 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
     if (!comets.front().count) {
         const float phase = DirectX::XM_2PI*unit(seed+711);
         const float paletteStart = unit(seed ^ 0x94d049bbu);
+        const bool smallGroup = cometCount >= 3 && cometCount <= 5;
         XMFLOAT2 momentum{};
         float total = 0;
         for (unsigned i = 0; i < cometCount; ++i) {
             auto& c = comets[i];
             const auto key = mix(seed+712+i);
-            launch(c,phase + DirectX::XM_2PI*i/cometCount + .5f*(unit(key+5)-.5f),aspect,key);
+            float offset = (smallGroup ? 1.9f : .54f)*(unit(key+2)-.5f);
+            // The phase already randomizes the first body's location.
+            if (smallGroup && i == 0 && unit(seed+709) < .5f) offset += DirectX::XM_PI;
+            launch(c,phase + DirectX::XM_2PI*i/cometCount + .5f*(unit(key+5)-.5f),aspect,key,offset);
             const float hue = paletteStart + float(i)/cometCount;
             c.hue = hue - std::floor(hue);
             momentum.x += c.velocity.x*c.mass;
@@ -402,6 +447,8 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
                 const float separation = std::hypot(a.position.x-b.position.x,a.position.y-b.position.y);
                 const float relative = std::hypot(a.velocity.x-b.velocity.x,a.velocity.y-b.velocity.y);
                 scale = (.72f + .4f*unit(seed+710))*std::sqrt(pull*total/(dt*separation))/relative;
+            } else if (smallGroup) {
+                scale = groupSpeedScale(comets,total,pull/dt,.30f + .15f*unit(seed+710));
             }
             for (auto& c : comets) {
                 c.velocity.x = scale*(c.velocity.x - momentum.x/total);
