@@ -2,8 +2,29 @@
 
 ## [Unreleased]
 
-- Groups of 3–5 comets now start with more varied headings and speeds that depend on their masses and spacing. This gives them more chances to meet again before drifting apart, without changing gravity.
-- With a target of 3–8 comets, newcomers aim near the visible group's center of mass and adjust their speed to the group's motion and local escape speed. They use a direct approach if the group is out of view or moving too fast for the approach to cross the screen.
+## [0.4.0] - 2026-12-21
+
+### Comets and debris
+
+- Every comet now has a slowly rotating nucleus. Its uneven surface blends into the glow at small sizes. Impacts reveal glowing cracks that fade as the nucleus cools.
+- Close encounters can stretch comets, strip away material or bring their nuclei together. A glancing impact can send both comets on their way. When one comet is more than twice as massive as the other, a close pass can leave the smaller one flying on with a lighter, dimmer core.
+- Mergers scatter fragments around a growing nucleus. Some fall back, some escape with long tails and others clump into small satellites. A passing comet can pull a satellite out of orbit.
+- Comets pick up loose debris along their path on screen, gaining mass and brightness. New comets fill vacancies left by mergers at intervals of 5–8 seconds of comet time.
+
+### Black holes
+
+- Several black holes can form independently on the same display. Each nucleus needs at least two mergers in its history and enough mass to collapse. The default threshold is 6.50 mass units.
+- Nearby black holes can orbit each other and exchange gas through tidal streams. When they merge, the remaining gas feeds a single disk. Two cold holes can merge without a flash.
+- Each hole bends the sky around its shadow and has a disk with its own tilt and rotation. The far side arches over the shadow, the approaching side shines brighter and the hotter inner gas glows a paler color.
+- A close pass can tear a comet into streams of debris. Some fragments escape, while others return and feed an accretion disk that brightens with each capture and gradually fades.
+- Black holes start enabled. Tap **B** to toggle them. Turning them off returns each hole to a merged nucleus with its disk mass intact.
+- Hold **B** and press **+** or **Right** to raise the collapse threshold, or **−** or **Left** to lower it. Lowering it can trigger several collapses at once. Raising it leaves existing holes intact. The window title shows the setting. **R** restores the defaults.
+
+### Orbits and tracking
+
+- Groups of 3–5 comets start with varied headings and speeds based on their masses and spacing, giving them room to orbit before meeting again.
+- Newcomers usually approach a visible merged nucleus or black hole on a curved path that leaves room for a flyby. Otherwise, groups of 3–8 guide newcomers toward their visible center of mass using the group's motion and local escape speed. A direct approach remains the fallback.
+- With **T** tracking on, the camera favors groups with a merged nucleus. Black holes take priority. The camera picks the most massive hole and stays with it as others form. For a close pair, it follows their shared center of mass without changing the zoom.
 
 ## [0.3.1] - 2026-12-20
 

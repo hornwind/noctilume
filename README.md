@@ -10,7 +10,7 @@ The built executable embeds its shaders and uses the static C++ runtime. It can 
 
 ## Keyboard controls
 
-All four effects start enabled. Tap an effect key to toggle it on release. Hold it while pressing arrows to adjust that effect without toggling it.
+All four effects and black holes start enabled. Tap an effect key to toggle it on release. Hold it while pressing arrows to adjust that effect without toggling it.
 
 | Key | Tap | Hold + Up / Down | Hold + Right / Left |
 | --- | --- | --- | --- |
@@ -20,6 +20,22 @@ All four effects start enabled. Tap an effect key to toggle it on release. Hold 
 | F | Fireworks | Brighten / dim | Faster / slower effects and scheduling |
 
 Per-effect brightness ranges from 1/16x to 16x and speed from 1/8x to 8x. Adjustments use quarter-stop steps.
+
+### Black holes
+
+Tap **B** to toggle black hole formation, lensing and disks. Ordinary comet encounters and mass transfer remain enabled with B off. Hold **B** and press **+** or **Right** to raise the collapse threshold, or **-** or **Left** to lower it. Both keyboard and keypad plus/minus support repeat. Adjustments preserve the on/off setting. The default threshold is **6.50** mass units, with four quarter-stop steps in either direction covering **3.25–13.00**. The window title shows the setting. **R** restores the default and enables black holes.
+
+Collapse is a fictional transition requiring sufficient retained mass and at least two distinct mergers. The encounter model approximates tidal transfer and contact outcomes in the simulation plane. A compact remnant can feed a fading disk and bend the apparent sky. Optical effects use a separate visual scale. Ordinary comets cannot physically form black holes this way.
+
+Each eligible nucleus can collapse independently, so several black holes can share a display within the existing body limit. Raising the threshold preserves existing holes. Turning B off fades their lenses and returns each hole's mass, including its disk, to a merged nucleus. Lowering the threshold or enabling B can trigger several collapses on the next comet tick.
+
+Each disk has its own tilt, heat and rotation. Hotter inner gas looks paler, the approaching side shines more brightly and the far side arches over the shadow. Nearby holes can exchange gas through tidal streams, orbit one another or merge on contact. A merger combines the remaining gas in both disks. Two cold holes can merge in darkness.
+
+Lensing uses a local screen-space approximation that also distorts fireworks. Overlapping lenses are applied in a stable order. In crowded scenes some lenses share the same background snapshot to keep the lens pass within five draw calls.
+
+Deep passes by a black hole can break a comet or merged nucleus into a stream of up to 44 fragments. Shallower passes and encounters with massive aggregates can strip only the outer layers. The surviving core recoils and can shed more mass on a later pass. The disk heats as individual fragments cross the smaller capture radius.
+
+Debris inherits the incoming orbit with a spread in position and velocity across the stretched nucleus. Tightly bound fragments can spiral inward. Weakly bound fragments can return after long excursions, while fragments with positive orbital energy relative to the disrupting body can escape with longer tails. Other bodies can still deflect or recapture them.
 
 ### Comet count
 
@@ -51,7 +67,7 @@ The change applies to the remaining wait until the next launch. It leaves active
 | Home | Restore 1x zoom without changing tracking |
 | Up / Down | Increase / decrease global brightness from 0.125x to 64x |
 | Right / Left | Speed up / slow down global palette transitions from 0.125x to 16x |
-| R | Restore the fixed camera at 1x, enable all effects and restore three comets, default brightness, speeds and palette rate |
+| R | Restore the fixed camera at 1x, enable all effects and black holes, and restore three comets, the default collapse threshold, brightness, speeds and palette rate |
 | Escape | Exit |
 
 In fullscreen, use the number row or the numeric keypad with Num Lock on. **1** selects the Windows primary display. The remaining displays are numbered from left to right, then top to bottom for equal left edges. Missing numbers are ignored. Hidden scenes stop updating and restart from the beginning with the same seed when shown again. A scene that stays visible keeps running. Effect controls apply to all scenes.
@@ -81,13 +97,25 @@ The primary display uses the supplied seed. Each additional display derives a di
 
 ## Visual tour
 
-The camera starts stationary at 1x, the closest view. Eight steps out reach 0.5x and fourteen reach 0.3x. Tracking gives the group room to move before panning, limits speed and acceleration and gently coasts to a stop when switched off. It favors the largest local group, with smaller preferences for mass and the current group. Zoom is always manual. Comet thickness scales with the fourth root of zoom. Resetting after a pan restarts the comets at the original center.
+The camera starts stationary at 1x, the closest view. Eight steps out reach 0.5x and fourteen reach 0.3x. Tracking gives the group room to move before panning, limits speed and acceleration and gently coasts to a stop when switched off. It favors groups containing a merged nucleus. Black holes take priority. Tracking starts with the most massive hole and stays with it as other holes form. Nearby companions pull the framing toward their shared center of mass. Fast objects can still outrun the camera. Zoom is always manual. Comet thickness scales with the fourth root of zoom. Resetting after a pan restarts the comets at the original center.
+
+Close pairs stretch as they fill their approximate Roche lobes. When one ordinary comet has more than twice the mass of the other, a close flyby can strip 8–45% of the smaller comet's mass into two streams. Its surviving core becomes smaller and dimmer, recoils and can return for another pass. Similar-mass pairs retain gradual mass transfer and can still graze, merge or break apart on impact.
+
+Merged nuclei rotate and cool. Vacant slots refill at intervals of 5–8 comet seconds. Incoming comets favor an approach from ahead of a visible, outward-moving remnant to reduce drift. The fixed camera never follows it. A departing remnant can leave the scene after an extra delay beyond the widest view. To bound gravity during continuous replenishment, the model treats incoming mass above 40 units per body as escaping outflow.
 
 Comets keep interacting beyond the widest view. Once a departing comet and its entire trail have left the current view, a 5–8 second countdown runs on the comet clock. A return cancels it. When coverage falls below the target, an incoming comet can join from beyond the edge, usually heading toward the group. Targets of 3–5 allow one spare and higher targets allow two, up to 100 bodies total. Solo and binary modes have no spares. A returning comet stays in the simulation. The next permanent departure uses up a spare before another replacement launches. The gravity multiplier depends on the target count, so adding a spare changes attraction only through its own mass.
 
-Groups of 3–5 comets start with a wider range of headings. In roughly half of these starts, one comet initially heads against the others before the simulation removes the group's drift. Initial kinetic energy in the center-of-mass frame is set to 30–45% of the magnitude of the gravitational potential energy. This favors repeated encounters while still allowing individual comets to escape.
+Groups of 3–5 comets start with a wider range of headings. In roughly a quarter of these starts, one comet initially heads against the others before the simulation removes the group's drift. Initial kinetic energy in the center-of-mass frame is set to 41–50% of the magnitude of the gravitational potential energy to give the initial group more room to orbit.
 
-With a target of 3–8 comets, incoming comets aim near the visible group's center of mass. Their speed relative to that group is 70–95% of the local escape speed estimated from all existing bodies, including those offscreen. If no heads are visible or the group's drift would send the newcomer past the view, it uses the usual direct approach.
+When a merged nucleus or black hole is visible, incoming comets usually start on curved approaches calculated to pass outside contact distance. Other bodies can perturb these trajectories. Glancing impacts transfer some orbital motion into spin and can leave both bodies intact. A merging pair scatters up to 18 fragments around a growing nucleus with cooling fissures. Some debris falls back. Nearby fragments moving at similar speeds can coalesce into tiny satellites with curved trails. Satellites feel the gravity of all comet nuclei and can escape or be captured by another body.
+
+On screen, an ordinary comet can collect loose debris passing through its coma, up to 1.75 nucleus radii from its center. It gains mass and momentum and brightens as it grows. Fresh fragments have eight comet ticks to separate before this wider pickup applies. Satellites and offscreen bodies still require direct contact. Background stars and firework sparks are unaffected.
+
+Each scene shares a fixed pool of 128 fragments and satellites, separate from the comet count. Under pressure, nearby fragments of an older stream with similar velocities and the same sign of orbital energy may be combined. If fewer than two slots remain, tidal shedding skips that pass and direct mergers can still proceed. The simulation includes recoil on nuclei and approximates fragment interactions with a local coalescence rule.
+
+Without a suitable remnant approach, groups of 3–8 use the visible group's center of mass. Incoming speed relative to that group is 70–95% of the local escape speed estimated from all existing bodies, including those offscreen. If no heads are visible or the group's drift would send the newcomer past the view, it uses the usual direct approach.
+
+Every comet starts with a slowly rotating nucleus inside a soft coma. At small screen sizes its outline blends into the glow. As it grows, the uneven silhouette, lit rim and surface relief become visible. Tidal stretching follows the companion while the surface keeps rotating. Impacts briefly reveal glowing fissures that fade as the nucleus cools.
 
 Heavier comets shine brighter and have thicker heads and tails. As a comet speeds up, its entire trail fades more slowly. When it slows down, the trail fades faster.
 

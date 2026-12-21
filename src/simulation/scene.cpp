@@ -9,7 +9,7 @@ namespace {
 using DirectX::XMFLOAT2;
 constexpr double frequency = 30.;
 constexpr float gravity = .024f;
-constexpr float gravityCore = .105f;
+constexpr float gravityCore = .045f;
 constexpr float trailFadeRate = 1.4f;
 // Keep light groups gravitationally bound more often without raising peak pull.
 constexpr float minMass = .60f, maxMass = 3.25f;
@@ -85,7 +85,7 @@ public:
                 const float dx = node.center.x-c.position.x, dy = node.center.y-c.position.y;
                 const float d2 = dx*dx+dy*dy;
                 // Never approximate a group containing the target itself.
-                if ((i < node.begin || i >= node.end) && d2 > node.openingDistance2) {
+                if ((i < node.begin || i >= node.end) && d2 > node.openingDistance2 && d2 > .04f) {
                     attract(dx,dy,d2,node.mass);
                     k = node.next;
                 } else if (node.next == k) {
@@ -150,8 +150,10 @@ bool drawComet(Frame& f, const Comet& c, float aspect, float brightness, float c
     const unsigned start = f.particles;
     const auto rgb = cometTint(colorPhase + c.hue);
     const auto dustColor = cometTint(colorPhase + c.hue + 62.f/540.f);
-    const float mass = (c.mass-minMass)/(maxMass-minMass);
-    const float size = (.024f + .048f*mass)*(.55f + .45f*limit/segments)*diameterScale;
+    const float mass = std::clamp((c.mass-minMass)/(maxMass-minMass),0.f,1.f);
+    // Stripped survivors can be smaller than the lightest launch comet.
+    const float width = c.mass < minMass ? .024f*std::cbrt(c.mass/minMass) : .024f+.048f*mass;
+    const float size = width*(.55f + .45f*limit/segments)*diameterScale;
     const float gain = brightness * c.luminosity * fade(c.count / 54.f);
     const unsigned count = std::min(c.count,limit+1);
     const float invLimit = 1.f/limit;
@@ -243,16 +245,22 @@ void Scene::launch(Comet& c, float angle, float aspect, uint32_t key, float tang
     // Favor lighter bodies for night viewing.
     const float weight = unit(key+3);
     c.mass = std::lerp(minMass,maxMass,weight*weight);
+    c.core = {};
+    c.core.id = ++nextId;
+    c.core.phase = DirectX::XM_2PI*unit(key+19);
+    c.core.radius = .026f*std::cbrt(c.mass);
+    const float rate = (.55f+1.15f*unit(key+20))*(unit(key+21) < .5f ? -1.f : 1.f);
+    c.core.spin = .4f*c.mass*c.core.radius*c.core.radius*rate;
     c.luminosity = .48f + .92f*weight;
     c.turning = c.tracked = c.covered = false;
-    c.reserveAt = 0;
+    c.reserveAt = c.escapeAt = 0;
     c.head = 0;
     c.count = 1;
     c.trail[0] = c.position;
 }
 
 // Magnitude per unit mass and unit gravity, continuous across the linear core.
-static float potentialKernel(XMFLOAT2 a, XMFLOAT2 b) {
+float potentialKernel(XMFLOAT2 a, XMFLOAT2 b) {
     const float dx = a.x-b.x, dy = a.y-b.y;
     const float r2 = dx*dx + dy*dy;
     return r2 < gravityCore*gravityCore
@@ -262,7 +270,28 @@ static float potentialKernel(XMFLOAT2 a, XMFLOAT2 b) {
 
 void Scene::launchIncoming(Comet& c, float aspect, std::span<const Comet> existing) {
     const auto key = mix(seed + 712 + maxComets + generation++);
-    const float angle = DirectX::XM_2PI*unit(key+5);
+    float angle = DirectX::XM_2PI*unit(key+5);
+    // Choose an entry side ahead of an outward-moving remnant. No external
+    // force acts on existing bodies, even when the camera is stationary.
+    const Comet* anchor = nullptr;
+    for (const auto& other : existing) {
+        if (&other == &c || !other.core.mergers) continue;
+        const float dx = other.position.x-focus.x, dy = other.position.y-focus.y;
+        if (std::abs(dx)*zoom > aspect || std::abs(dy)*zoom > 1.f) continue;
+        // Vary the approach across visible remnants so one hole does not
+        // intercept every new arrival before another nucleus can grow.
+        if (!anchor || mix(key^other.core.id) > mix(key^anchor->core.id))
+            anchor = &other;
+    }
+    if (anchor && (anchor->position.x-focus.x)*anchor->velocity.x +
+                  (anchor->position.y-focus.y)*anchor->velocity.y > 0.f) {
+        float best = -INFINITY;
+        for (unsigned i = 0; i < 4; ++i) {
+            const float a = DirectX::XM_2PI*unit(key+5+i*1297);
+            const float score = anchor->velocity.x*std::cos(a)/aspect + anchor->velocity.y*std::sin(a);
+            if (score > best) { best = score; angle = a; }
+        }
+    }
     launch(c,angle,aspect,key,.54f*(unit(key+2)-.5f));
     c.hue = chooseHue(existing,c,key+4);
 
@@ -271,6 +300,30 @@ void Scene::launchIncoming(Comet& c, float aspect, std::span<const Comet> existi
     const float edge = 1.06f/std::max(std::abs(x),std::abs(y));
     c.position = {focus.x + x*edge*aspect/zoom,focus.y + y*edge/zoom};
     c.trail[0] = c.position;
+    if (anchor) {
+        // Choose a pericenter in the remnant's rest frame. Simply aiming
+        // beside its head misses the strong gravitational focusing on entry.
+        const float rx = c.position.x-anchor->position.x, ry = c.position.y-anchor->position.y;
+        const float d = std::hypot(rx,ry);
+        const float contact = anchor->core.radius + .026f*std::cbrt(c.mass);
+        const float sample = unit(key+11);
+        const float offset = sample < .14f ? .55f + 3.f*sample : 1.45f + 4.2f*sample;
+        const float peri = std::min(.55f*d,contact*offset);
+        const float mu = gravity*(3.f/targetCount)*(anchor->mass+c.mass);
+        const float fraction = .66f+.12f*unit(key+8);
+        const float speed2 = 2.f*mu/d*fraction*fraction;
+        // Energy and angular momentum give v_t = r_peri * v_peri / d.
+        const float vt = (peri/d)*std::sqrt(speed2+2.f*mu*(1.f/peri-1.f/d));
+        const float vr = -std::sqrt(std::max(0.f,speed2-vt*vt));
+        const float side = unit(key+12) < .5f ? -1.f : 1.f;
+        const auto initial = c.velocity;
+        for (float sign : {side,-side}) {
+            c.velocity = {anchor->velocity.x + (vr*rx-sign*vt*ry)/d,
+                          anchor->velocity.y + (vr*ry+sign*vt*rx)/d};
+            if (headingIntoView(c,focus,zoom,aspect)) return;
+        }
+        c.velocity = initial;
+    }
     const bool guided = targetCount >= 3 && targetCount <= 8;
     XMFLOAT2 aim{}, momentum{};
     float weightSum = 0, potential = 0;
@@ -315,23 +368,31 @@ void Scene::selectGroup() {
         const float x = a.x-b.x, y = a.y-b.y;
         return x*x+y*y <= radius2;
     };
-    float best = 0;
-    XMFLOAT2 anchor{};
+    float best = 0, current = 0;
+    const Comet *anchor = nullptr, *previous = nullptr;
     for (const auto& candidate : bodies) {
         float score = 0;
         unsigned members = 0;
         for (const auto& other : bodies) {
             if (!near(candidate.position,other.position)) continue;
-            score += 1.f + .12f*other.mass/maxMass + (other.tracked ? .22f : 0.f);
+            score += 1.f + .12f*std::min(other.mass/maxMass,1.f) + (other.tracked ? .22f : 0.f);
             ++members;
         }
-        if (members < 2 && cometCount > 1) continue;
-        if (score > best) {
+        if (candidate.core.mergers) score += 2.f;
+        else if (members < 2 && cometCount > 1) continue;
+        if (candidate.core.id == cameraAnchor) { previous = &candidate; current = score; }
+        if (score > best || (score == best && anchor && candidate.mass > anchor->mass)) {
             best = score;
-            anchor = candidate.position;
+            anchor = &candidate;
         }
     }
-    for (auto& c : bodies) c.tracked = best > 0 && near(anchor,c.position);
+    if (anchor && previous && anchor != previous && (previous->core.mergers || anchor->core.mergers)
+        && (best < current+.5f || challenger != anchor->core.id)) {
+        challenger = best >= current+.5f ? anchor->core.id : 0;
+        anchor = previous;
+    } else challenger = 0;
+    cameraAnchor = anchor ? anchor->core.id : 0;
+    for (auto& c : bodies) c.tracked = anchor && near(anchor->position,c.position);
 }
 
 void Scene::updateCamera(float aspect, const Effects& effects, float dt) {
@@ -339,22 +400,60 @@ void Scene::updateCamera(float aspect, const Effects& effects, float dt) {
     zoom = std::lerp(zoom,target,1.f-std::exp(-4.f*dt));
     if (std::abs(zoom-target) < .00001f) zoom = target;
     XMFLOAT2 desired{};
-    if (effects.trackingComets()) {
+    following = effects.trackingComets();
+    if (following) {
+        const Comet* hole = nullptr;
+        for (const auto& c : activeComets()) {
+            if (!c.core.hole) continue;
+            if (c.core.id == trackedHole) { hole = &c; break; }
+            if (!hole || c.mass > hole->mass || (c.mass == hole->mass && c.core.id < hole->core.id))
+                hole = &c;
+        }
+        trackedHole = hole ? hole->core.id : 0;
         groupDelay -= dt;
-        if (groupDelay <= 0.f) {
+        if (hole) groupDelay = 0.f;
+        else if (groupDelay <= 0.f) {
             selectGroup();
             groupDelay = .25f;
         }
         XMFLOAT2 center{};
         float weight = 0;
+        const Comet* preferred = nullptr;
         for (const auto& c : activeComets()) {
             if (!c.tracked) continue;
-            const float w = 1.f + .12f*c.mass/maxMass;
+            if (c.core.id == cameraAnchor && c.core.mergers) preferred = &c;
+            const float w = 1.f + .12f*std::min(1.f,c.mass/maxMass);
             center.x += w*(c.position.x-focus.x);
             center.y += w*(c.position.y-focus.y);
             weight += w;
         }
-        if (weight > 0.f) {
+        if (hole) {
+            const auto followHole = [&](float offset, float velocity, float extent) {
+                const float lead = std::clamp(.24f*velocity,-.2f*extent,.2f*extent);
+                return offset+lead-std::clamp(offset+lead,-.08f*extent,.08f*extent);
+            };
+            // Follow the local barycenter for a close binary, tapering the
+            // companion's influence as it leaves the framing region.
+            XMFLOAT2 offset{}, velocity{};
+            float mass = 0.f;
+            for (const auto& c : activeComets()) {
+                if (!c.core.hole) continue;
+                const float dx = (c.position.x-hole->position.x)*zoom/aspect;
+                const float dy = (c.position.y-hole->position.y)*zoom;
+                const float w = c.mass*(1.f-fade((dx*dx+dy*dy-.25f)/.75f));
+                offset.x += w*(c.position.x-focus.x);
+                offset.y += w*(c.position.y-focus.y);
+                velocity.x += w*c.velocity.x;
+                velocity.y += w*c.velocity.y;
+                mass += w;
+            }
+            desired.x = followHole(offset.x/mass,velocity.x/mass,aspect/zoom);
+            desired.y = followHole(offset.y/mass,velocity.y/mass,1.f/zoom);
+        } else if (weight > 0.f) {
+            if (preferred) {
+                center.x = std::lerp(center.x,weight*(preferred->position.x-focus.x),.6f);
+                center.y = std::lerp(center.y,weight*(preferred->position.y-focus.y),.6f);
+            }
             const auto follow = [](float offset, float margin) {
                 return .85f*(offset-std::clamp(offset,-margin,margin));
             };
@@ -363,6 +462,7 @@ void Scene::updateCamera(float aspect, const Effects& effects, float dt) {
         }
     } else {
         groupDelay = 0.f;
+        trackedHole = 0;
     }
     // Limit both speed and acceleration in screen heights per real second.
     const auto limit = [](XMFLOAT2 v, float maximum) {
@@ -388,6 +488,12 @@ void Scene::updateCamera(float aspect, const Effects& effects, float dt) {
             shift(c.position);
             for (unsigned i = 0; i < c.count; ++i) shift(c.trail[i]);
         }
+        for (auto& p : debris) if (p.mass > 0.f) {
+            shift(p.position);
+            for (unsigned j = 0; j < p.count; ++j) shift(p.path[j]);
+        }
+        for (auto& echo : echoes)
+            for (unsigned j = 0; j < echo.count; ++j) shift(echo.path[j]);
         for (auto& burst : scheduled) shift(burst.center);
         for (auto& burst : turns) shift(burst.center);
         originX += focus.x;
@@ -412,14 +518,15 @@ static float groupSpeedScale(std::span<const Comet> group, float totalMass, floa
     return kinetic > 0 ? std::sqrt(ratio*attraction*binding/kinetic) : 1.f;
 }
 
-void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
-    const auto comets = activeComets();
+void Scene::advance(double seconds, float aspect, const Effects& effects) {
+    const auto& fireworks = effects.fireworks;
     constexpr float dt = .40f / float(frequency);
     const auto target = static_cast<uint64_t>(seconds*frequency);
     if (ticks && ticks == target) return;
     // Keep the pace comparable as more bodies contribute to each acceleration.
     const float pull = gravity*dt*(3.f/targetCount);
-    if (!comets.front().count) {
+    if (!storage.front().count) {
+        const auto comets = activeComets();
         const float phase = DirectX::XM_2PI*unit(seed+711);
         const float paletteStart = unit(seed ^ 0x94d049bbu);
         const bool smallGroup = cometCount >= 3 && cometCount <= 5;
@@ -428,9 +535,9 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
         for (unsigned i = 0; i < cometCount; ++i) {
             auto& c = comets[i];
             const auto key = mix(seed+712+i);
-            float offset = (smallGroup ? 1.9f : .54f)*(unit(key+2)-.5f);
+            float offset = (smallGroup ? 1.35f : .54f)*(unit(key+2)-.5f);
             // The phase already randomizes the first body's location.
-            if (smallGroup && i == 0 && unit(seed+709) < .5f) offset += DirectX::XM_PI;
+            if (smallGroup && i == 0 && unit(seed+709) < .25f) offset += DirectX::XM_PI;
             launch(c,phase + DirectX::XM_2PI*i/cometCount + .5f*(unit(key+5)-.5f),aspect,key,offset);
             const float hue = paletteStart + float(i)/cometCount;
             c.hue = hue - std::floor(hue);
@@ -448,7 +555,7 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
                 const float relative = std::hypot(a.velocity.x-b.velocity.x,a.velocity.y-b.velocity.y);
                 scale = (.72f + .4f*unit(seed+710))*std::sqrt(pull*total/(dt*separation))/relative;
             } else if (smallGroup) {
-                scale = groupSpeedScale(comets,total,pull/dt,.30f + .15f*unit(seed+710));
+                scale = groupSpeedScale(comets,total,pull/dt,.41f + .09f*unit(seed+710));
             }
             for (auto& c : comets) {
                 c.velocity.x = scale*(c.velocity.x - momentum.x/total);
@@ -463,16 +570,57 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
     }
     while (ticks < target) {
         // Symplectic Euler: update all velocities before moving any body.
-        if (cometCount > 1) BarnesHut(comets).kick(pull);
-        for (auto& c : comets) {
-            c.position.x += dt*c.velocity.x;
-            c.position.y += dt*c.velocity.y;
+        if (refillAt && ticks >= refillAt) {
+            if (cometCount < targetCount) {
+                launchIncoming(storage[cometCount],aspect,activeComets());
+                ++cometCount;
+            }
+            refillAt = cometCount < targetCount ? ticks+150+mix(seed+generation)%91 : 0;
+        }
+        evolveRemnants(effects);
+        // Resolve the shortest close dynamical time without increasing the
+        // trail sampling rate or advancing cooling clocks more than once.
+        unsigned steps = 1;
+        // After a breakup the last large body can be alone with a fast
+        // inner stream. Keep resolving its orbit even without a second head.
+        if (std::any_of(debris.begin(),debris.end(),[](const auto& p) { return p.mass > 0.f; })) {
+            for (const auto& c : activeComets()) {
+                if (!c.core.mergers) continue;
+                const float d = std::max(gravityCore,c.core.radius);
+                const float rate = std::sqrt(pull*dt*c.mass/(d*d*d));
+                steps = std::max(steps,std::min(8u,unsigned(std::ceil(rate/.22f))));
+            }
+        }
+        if (targetCount <= 8 || pull > .0001f) {
+            for (unsigned i = 0; i < cometCount; ++i) {
+                for (unsigned j = 0; j < i; ++j) {
+                    const auto& a = storage[i];
+                    const auto& b = storage[j];
+                    const float x = a.position.x-b.position.x, y = a.position.y-b.position.y;
+                    if (x*x+y*y > .04f) continue;
+                    const float d = std::max(gravityCore,a.core.radius+b.core.radius);
+                    const float rate = std::sqrt(pull*dt*(a.mass+b.mass)/(d*d*d));
+                    steps = std::max(steps,std::min(8u,unsigned(std::ceil(rate/.22f))));
+                }
+            }
+        }
+        for (unsigned s = 0; s < steps; ++s) {
+            if (cometCount > 1) BarnesHut(activeComets()).kick(pull/steps);
+            encounters(dt/steps,pull/dt,aspect,s == 0);
+        }
+        for (auto& p : debris) {
+            if (!p.mass) continue;
+            p.head = p.count ? (p.head+1)%fragmentHistory : 0;
+            p.path[p.head] = p.position;
+            p.count = std::min(fragmentHistory,p.count+1);
+        }
+        for (auto& c : activeComets()) {
             c.head = (c.head+1) % (segments+1);
             c.count = std::min(c.count+1,unsigned(segments+1));
             c.trail[c.head] = c.position;
             // This tick advances the fade clock for the entire existing trail.
             const float speed = std::sqrt(c.velocity.x*c.velocity.x + c.velocity.y*c.velocity.y);
-            const float mass = (c.mass-minMass)/(maxMass-minMass);
+            const float mass = std::clamp((c.mass-minMass)/(maxMass-minMass),0.f,1.f);
             c.fadeStep[c.head] = trailFadeRate/(.24f + .68f*speed/(speed+.18f) + .08f*mass);
         }
         if (cometCount == 1) {
@@ -480,7 +628,7 @@ void Scene::advance(double seconds, float aspect, const Effect& fireworks) {
             continue;
         }
         if (fireworks.enabled && ticks >= turnStartTick + 30) {
-            for (auto& c : comets) detectTurn(c,aspect,fireworks.seconds);
+            for (auto& c : activeComets()) if (!c.core.hole) detectTurn(c,aspect,fireworks.seconds);
         }
         ++ticks;
     }
@@ -521,16 +669,81 @@ void Scene::drawComets(Frame& f, float aspect, float brightness, float colorPhas
         (targetCount <= 2 ? 0u : targetCount <= 5 ? 1u : 2u));
     std::array<bool,maxComets> retire{};
     unsigned visible = 0;
+    for (auto& echo : echoes) {
+        if (!echo.count) continue;
+        const float age = float(ticks-echo.born)/45.f;
+        if (age >= 1.f) { echo.count = 0; continue; }
+        const auto color = cometTint(echo.hue+colorPhase);
+        const float radius = echo.width*diameterScale;
+        for (unsigned j = 1; j < echo.count; ++j) {
+            const auto p = echo.path[j], q = echo.path[j-1];
+            const float length = zoom*std::hypot(p.x-q.x,p.y-q.y);
+            const float gain = .065f*brightness*std::min(.45f,length/(.56f*radius))*
+                               (1.f-fade(age))*(1.f-fade(float(j)/echo.count));
+            f.lights[f.particles++] = {{(p.x-focus.x)*zoom/aspect,(p.y-focus.y)*zoom},
+                                       {radius/aspect,radius},dim(color,gain)};
+        }
+    }
+    for (const auto& p : debris) {
+        if (!p.mass) continue;
+        const bool moon = p.kind == Debris::Kind::Moon;
+        const bool stream = p.kind == Debris::Kind::Stream;
+        const auto tint = cometTint(p.hue+colorPhase);
+        const float flight = stream ? fade((p.energyRatio+.12f)/.25f) : 0.f;
+        const float radius = (moon ? .019f : .0075f+.006f*std::min(1.f,std::sqrt(p.mass))+.004f*flight)*diameterScale;
+        const float gain = brightness*(moon ? .095f : stream ? .034f+.027f*flight : .043f);
+        const auto draw = [&](XMFLOAT2 pos, float size, float intensity) {
+            const float x = (pos.x-focus.x)*zoom/aspect, y = (pos.y-focus.y)*zoom;
+            if (std::abs(x) > 1.f+size/aspect || std::abs(y) > 1.f+size) return;
+            f.lights[f.particles++] = {{x,y},{size/aspect,size},dim(tint,gain*intensity)};
+        };
+        draw(p.position,radius,1.f);
+        const unsigned history = moon ? fragmentHistory : stream ? 7u+unsigned(7.f*flight) : 5u;
+        for (unsigned j = 1; j < std::min(history,p.count); ++j) {
+            const auto a = p.path[(p.head+fragmentHistory+1-j)%fragmentHistory];
+            const auto b = p.path[(p.head+fragmentHistory-j)%fragmentHistory];
+            const float length = zoom*std::hypot(a.x-b.x,a.y-b.y);
+            const unsigned samples = std::clamp(unsigned(std::ceil(length/radius*2.f)),1u,fragmentSamples);
+            const float tail = 1.f-float(j)/history;
+            const float energy = std::min(.34f,.45f*length/(radius*samples))*tail*tail;
+            for (unsigned k = 0; k < samples; ++k) {
+                const float t = (k+.5f)/samples;
+                draw({std::lerp(a.x,b.x,t),std::lerp(a.y,b.y,t)},radius*(.5f+.5f*tail),energy);
+            }
+        }
+    }
     for (unsigned i = 0; i < cometCount; ++i) {
         auto& c = storage[i];
-        const bool present = drawComet(f,c,aspect,brightness,colorPhase,focus,zoom,diameterScale,limit);
+        const auto& r = c.core;
+        const float blend = fade(r.opacity);
+        bool present = blend < 1.f && drawComet(f,c,aspect,brightness*(1.f-blend),colorPhase,focus,zoom,diameterScale,limit);
+        const XMFLOAT2 center{(c.position.x-focus.x)*zoom/aspect,(c.position.y-focus.y)*zoom};
+        // The same silhouette grows continuously from a faint icy nucleus
+        // to an aggregate. Tail history and the number of bodies do not set its size.
+        const float scale = diameterScale*std::cbrt(c.mass/maxMass);
+        const float field = .05f*scale;
+        if (std::abs(center.x) <= 1.f+field/aspect && std::abs(center.y) <= 1.f+field) {
+            present = true;
+            if (blend < 1.f) {
+                const float weight = fade((c.mass-.25f)/1.8f);
+                const float growth = r.assembled < 1.f ? std::cbrt(r.assembled) : 1.f;
+                const float radius = .039f*scale*(.62f+.38f*weight)*growth;
+                const float arrival = r.mergers ? 1.f : fade(c.count/30.f);
+                const float gain = (.049f+.034f*weight)*brightness*(1.f-blend)*arrival;
+                f.nuclei[f.nucleusCount++] = {center,{radius/aspect,radius},r.axis,r.stretch,r.heat,
+                    dim(cometTint(c.hue+colorPhase),gain),r.phase};
+            }
+            if (blend > 0.f)
+                f.lenses[f.lensCount++] = {center,.01176f*scale,blend,r.glow,-r.azimuth-r.tilt,
+                    std::copysign(1.f,r.spin),.032f*brightness,r.tilt,-r.flow,r.id};
+        }
         if (present) ++visible;
 
         // Wait for the last visible sample of the curved trail.
         const float dx = c.position.x-focus.x, dy = c.position.y-focus.y;
-        if (present || dx*c.velocity.x+dy*c.velocity.y <= 0 ||
+        if (present || (following && r.id == trackedHole) || dx*c.velocity.x+dy*c.velocity.y <= 0 ||
             headingIntoView(c,focus,zoom,aspect)) {
-            c.reserveAt = 0;
+            c.reserveAt = c.escapeAt = 0;
             c.covered = false;
             continue;
         }
@@ -538,6 +751,18 @@ void Scene::drawComets(Frame& f, float aspect, float brightness, float colorPhas
         // A lone body follows a straight line and cannot curve back.
         constexpr float extent = 1.2f/Effects::minZoom;
         if (targetCount == 1 || std::abs(dx) > extent*aspect || std::abs(dy) > extent) {
+            if (r.mergers) {
+                float potential = 0.f;
+                for (const auto& other : activeComets())
+                    if (&other != &c) potential += other.mass*potentialKernel(c.position,other.position);
+                const float speed2 = c.velocity.x*c.velocity.x+c.velocity.y*c.velocity.y;
+                if (speed2 <= 2.f*gravity*(3.f/targetCount)*potential) {
+                    c.escapeAt = 0;
+                    continue;
+                }
+                if (!c.escapeAt) c.escapeAt = ticks+240;
+                if (ticks < c.escapeAt) continue;
+            }
             retire[i] = true;
         } else if (capacity > targetCount && !c.covered && !c.reserveAt) {
             const double delay = 5. + 3.*unit(seed+uint32_t(ticks)+i);
@@ -545,6 +770,10 @@ void Scene::drawComets(Frame& f, float aspect, float brightness, float colorPhas
         }
     }
 
+    // Keep optical depth order stable across body pool compaction.
+    if (f.lensCount > 1)
+        std::sort(f.lenses.begin(),f.lenses.begin()+f.lensCount,
+                  [](const Lens& a, const Lens& b) { return a.id < b.id; });
     // Work backwards so swapping out an escaping body never skips one.
     for (unsigned i = cometCount; i-- > 0;) {
         if (!retire[i]) continue;
@@ -568,7 +797,8 @@ void Scene::drawComets(Frame& f, float aspect, float brightness, float colorPhas
 
 void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
                    double dt, double paletteDelta, float smoothing) {
-    f.vertices = f.particles = f.nebulae = 0;
+    f.vertices = f.particles = f.nebulae = f.nucleusCount = 0;
+    f.lensCount = 0;
     auto& bodies = effects.comets;
     auto& bursts = effects.fireworks;
     const unsigned requested = std::clamp(effects.cometCount,1u,maxComets);
@@ -584,13 +814,26 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
         if (std::min(targetCount,requested) <= 2) bodies.restart = true;
         targetCount = requested;
         if (bodies.enabled && !bodies.restart) {
+            unsigned slot = 0;
+            for (unsigned i = requested; i < cometCount; ++i) {
+                if (!storage[i].core.hole) continue;
+                while (slot < requested && storage[slot].core.hole) ++slot;
+                if (slot < requested) storage[slot++] = storage[i];
+                else if (storage[i].core.id == trackedHole) storage[0] = storage[i];
+            }
             for (unsigned i = cometCount; i < requested; ++i)
                 launchIncoming(storage[i],aspect,{storage.data(),i});
             cometCount = requested;
+            refillAt = 0;
         }
     }
     if (bodies.enabled && bodies.restart) {
         ticks = turnStartTick = generation = 0;
+        nextId = cameraAnchor = challenger = trackedHole = 0;
+        refillAt = 0;
+        debris = {};
+        echoes = {};
+        nextEcho = 0;
         cometCount = targetCount;
         groupDelay = 0.f;
         for (auto& c : activeComets()) c.count = 0;
@@ -615,7 +858,7 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
     }
     if (bodies.enabled) {
         bodies.update(dt,paletteDelta,smoothing);
-        advance(bodies.seconds,aspect,bursts);
+        advance(bodies.seconds,aspect,effects);
     }
     updateCamera(aspect,effects,float(dt));
     if (bodies.enabled) {
