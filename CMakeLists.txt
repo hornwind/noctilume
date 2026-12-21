@@ -6,10 +6,10 @@ endif()
 
 find_program(FXC fxc HINTS "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64" REQUIRED)
 add_executable(Noctilume WIN32 src/main.cpp src/renderer/renderer.cpp
-    src/simulation/scene.cpp src/simulation/sky.cpp src/simulation/fireworks.cpp)
-foreach(stage IN ITEMS vs particle ps aurora nebula)
+    src/simulation/scene.cpp src/simulation/encounters.cpp src/simulation/sky.cpp src/simulation/fireworks.cpp)
+foreach(stage IN ITEMS vs particle ps aurora nebula nucleus nucleusps lens lensps)
     set(profile vs_5_0)
-    if(stage STREQUAL "ps" OR stage STREQUAL "aurora" OR stage STREQUAL "nebula")
+    if(stage STREQUAL "ps" OR stage STREQUAL "aurora" OR stage STREQUAL "nebula" OR stage STREQUAL "nucleusps" OR stage STREQUAL "lensps")
         set(profile ps_5_0)
     endif()
     set(header "${CMAKE_CURRENT_BINARY_DIR}/glow_${stage}.h")
@@ -26,8 +26,3 @@ set_property(TARGET Noctilume PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CO
 target_compile_options(Noctilume PRIVATE /W4 /permissive- /utf-8 "$<$<CONFIG:Release>:/O2;/GL;/arch:AVX2>")
 target_link_options(Noctilume PRIVATE "$<$<CONFIG:Release>:/LTCG;/OPT:REF;/OPT:ICF>")
 target_link_libraries(Noctilume PRIVATE d3d11 dxgi dxcore wtsapi32 uuid shell32)
-
-
-
-
-

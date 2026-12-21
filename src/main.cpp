@@ -59,6 +59,8 @@ void syncControls() {
         if (!screen->simulation) continue;
         screen->effects.cometCount = state.effects.cometCount;
         screen->effects.fireworkRateStep = state.effects.fireworkRateStep;
+        screen->effects.blackHoles = state.effects.blackHoles;
+        screen->effects.collapseStep = state.effects.collapseStep;
         screen->effects.tracking = state.effects.tracking;
         screen->effects.zoomStep = state.effects.zoomStep;
         screen->effects.cameraReset = state.effects.cameraReset;
@@ -85,6 +87,8 @@ void resetControls() {
     state.colorRate = 0;
     state.effects.cometCount = scene::defaultComets;
     state.effects.fireworkRateStep = 0;
+    state.effects.blackHoles = true;
+    state.effects.collapseStep = 0;
     state.effects.tracking = false;
     state.effects.zoomStep = 0;
     state.wheelRemainder = 0;
@@ -105,6 +109,15 @@ void setCometCount(int count) {
 }
 
 void adjust(WPARAM arrow) {
+    if (state.held == 'B') {
+        state.adjusted = true;
+        if (arrow == VK_RIGHT || arrow == VK_LEFT) {
+            auto& step = state.effects.collapseStep;
+            step = std::clamp(step + (arrow == VK_RIGHT ? 1 : -1),
+                              -scene::Effects::maxCollapseStep, scene::Effects::maxCollapseStep);
+        }
+        return;
+    }
     auto* effect = effectFor(state.held);
     if (effect) state.adjusted = true;
     if (arrow == VK_UP || arrow == VK_DOWN) {
@@ -153,6 +166,8 @@ int printHelp() {
         "  Hold C with 1-9     Set the comet count directly\r\n"
         "  Hold C with + or -  Raise / lower the comet count (1 to 100)\r\n"
         "  Hold F with + or -  Raise / lower the scheduled firework rate (0.25x to 4x)\r\n"
+        "  Tap B               Toggle black holes\r\n"
+        "  Hold B with +/- or Right/Left  Raise / lower the collapse threshold\r\n"
         "\r\nGlobal controls\r\n"
         "  Up / Down           Brighten / dim the scene\r\n"
         "  Right / Left        Speed up / slow down palette changes\r\n"
@@ -204,6 +219,12 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 rate = std::clamp(rate+step,-scene::maxFireworkRateStep,scene::maxFireworkRateStep);
                 state.effects.fireworks.setEnabled(true);
                 syncControls();
+            } else if (owner == 'B') {
+                state.adjusted = true;
+                auto& threshold = state.effects.collapseStep;
+                threshold = std::clamp(threshold+step,-scene::Effects::maxCollapseStep,
+                                       scene::Effects::maxCollapseStep);
+                syncControls();
             } else if (!owner) {
                 adjustZoom(step);
             }
@@ -227,7 +248,7 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 state.selected = number;
                 state.selectionChanged = true;
             }
-        } else if (effectFor(w)) {
+        } else if (effectFor(w) || w == 'B') {
             if (!(l & (1L << 30))) {
                 state.held = w;
                 state.adjusted = false;
@@ -246,9 +267,12 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_KEYUP:
         if (state.held == w && state.held) {
-            auto& effect = *effectFor(w);
             if (!state.adjusted) {
-                effect.setEnabled(!effect.enabled);
+                if (w == 'B') state.effects.blackHoles = !state.effects.blackHoles;
+                else {
+                    auto& effect = *effectFor(w);
+                    effect.setEnabled(!effect.enabled);
+                }
                 syncControls();
             }
             state.held = 0;
@@ -451,12 +475,13 @@ void run(Renderer& renderer) {
         ++frames;
         const double interval = duration<double>(now-report).count();
         if (interval >= 5.) {
-            wchar_t line[192];
-            swprintf_s(line,L"Noctilume  %ls  zoom %.2fx  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  fireworks %.2fx  seed %u\n",
+            wchar_t line[224];
+            swprintf_s(line,L"Noctilume  %ls  zoom %.2fx  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  fireworks %.2fx  BH %ls%.2f  seed %u\n",
                        state.effects.tracking ? L"tracking" : L"fixed",state.effects.targetZoom(),
                        frames/interval,1000.*interval/frames,brightness,rate,
                        state.effects.comets.enabled ? state.effects.cometCount : 0u,
-                       state.effects.fireworks.enabled ? state.effects.fireworkRate() : 0.,state.seed);
+                       state.effects.fireworks.enabled ? state.effects.fireworkRate() : 0.,
+                       state.effects.blackHoles ? L"" : L"off ",state.effects.collapseMass(),state.seed);
             OutputDebugStringW(line);
             if (state.windowed) SetWindowTextW(state.screens.front()->hwnd,line);
             frames = 0;
