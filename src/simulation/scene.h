@@ -22,6 +22,7 @@ struct Particle {
 };
 
 constexpr unsigned defaultComets = 3, maxComets = 100;
+constexpr unsigned maxHoles = 25, maxBodies = maxComets + maxHoles;
 constexpr unsigned trailBudget = 18000;
 constexpr int segments = 1080;
 constexpr unsigned maxDebris = 128, fragmentHistory = 14, fragmentSamples = 3;
@@ -56,6 +57,8 @@ struct ExternalField {
 };
 ExternalField fieldAt(const Comet& c, std::span<const Comet> bodies, unsigned target);
 float pairPeriapsis(const Comet& a, const Comet& b, float attraction);
+// Orbital time scales as radius^(3/2). Double it when the view doubles in width.
+inline float formationScale(float zoom) { return 1.f/std::cbrt(zoom*zoom); }
 bool headingIntoView(const Comet& c, DirectX::XMFLOAT2 focus, float zoom, float aspect,
                      float minChord = 0.f);
 struct Debris {
@@ -92,9 +95,10 @@ struct Frame {
     std::array<Vertex, maxCurtains * (2 * (curtainSegments + 1) + 2)> curves;
     std::array<Particle, trailBudget * maxSamples + 3 * starCount * starCopies + (scheduledCapacity + turnCapacity) * sparksPerBurst
                        + (1 + fragmentHistory * fragmentSamples) * maxDebris + fadingTrails * fadingSamples> lights;
-    std::array<Lens,maxComets> lenses;
+    // A transitioning body can emit both a nucleus and a lens.
+    std::array<Lens,maxBodies> lenses;
     unsigned lensCount{};
-    std::array<Nucleus,maxComets> nuclei;
+    std::array<Nucleus,maxBodies> nuclei;
     unsigned nucleusCount{};
     unsigned vertices = 0, particles = 0, trailSamples = 0, nebulae = 0;
 };
@@ -159,9 +163,12 @@ class Scene {
         bool downward;
     };
     uint32_t seed;
-    std::array<Comet, maxComets> storage{};
-    unsigned cometCount = defaultComets, targetCount = defaultComets;
-    std::span<Comet> activeComets() { return {storage.data(),cometCount}; }
+    std::array<Comet, maxBodies> storage{};
+    unsigned bodyCount = defaultComets, holeCount = 0, targetCount = defaultComets;
+    std::span<Comet> activeBodies() { return {storage.data(),bodyCount}; }
+    void removeBody(unsigned index);
+    void trimComets(unsigned keep);
+    void addComet(float aspect);
     uint32_t generation{};
     uint32_t nextId{}, cameraAnchor{}, challenger{}, trackedHole{};
     uint64_t refillAt{};
@@ -202,7 +209,7 @@ class Scene {
     void restartFireworks();
     void restartStars();
     void initializeComets(float aspect, float attraction, uint32_t layoutSeed);
-    void launch(Comet& body, float angle, float aspect, uint32_t key, float tangentOffset);
+    void launch(Comet& body, float angle, float radius, uint32_t key, float tangentOffset);
     void chooseEntry(Comet& body, float aspect, std::span<const Comet> existing, uint32_t key);
     void launchIncoming(Comet& body, float aspect, std::span<const Comet> existing);
     std::array<Burst, scheduledCapacity> scheduled{};
@@ -222,6 +229,8 @@ class Scene {
     void drawAurora(Frame& frame, const Effect& sky, float aspect, float brightness, bool full) const;
 public:
     explicit Scene(uint32_t initialSeed) : seed(initialSeed) {}
+    unsigned cometCount() const { return bodyCount-holeCount; }
+    unsigned blackHoleCount() const { return holeCount; }
     void sample(Frame& frame, float aspect, Effects& effects, float brightness,
                 double dt, double paletteDelta, float smoothing);
 };

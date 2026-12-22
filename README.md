@@ -31,7 +31,7 @@ Hold **B** and press **+** or **Right** to raise the collapse threshold, or **-*
 
 Collapse is a fictional transition requiring sufficient retained mass and at least two distinct mergers. The encounter model approximates tidal transfer and contact outcomes in the simulation plane. A compact remnant can feed a fading disk and bend the apparent sky. Optical effects use a separate visual scale. Ordinary comets cannot physically form black holes this way.
 
-Each eligible nucleus can collapse independently, so several black holes can share a display within the existing body limit. Raising the threshold preserves existing holes. Turning B off fades their lenses and returns each hole's mass, including its disk, to a merged nucleus. Lowering the threshold or enabling B can trigger several collapses on the next comet tick.
+Each display has room for 25 black holes in addition to 100 comets. At the limit, eligible nuclei wait for a hole slot to open. Raising the threshold preserves existing holes. Turning **B** off fades their lenses and returns each hole's mass, including its disk, to a merged nucleus. These nuclei count as comets again. Ordinary comets make room for them as needed. If the returning nuclei alone exceed the target, they remain until departures reduce the count. Lowering the threshold or enabling **B** can trigger several collapses on the next comet tick.
 
 Each disk has its own tilt, heat and rotation. Hotter inner gas looks paler, the approaching side shines more brightly and the far side arches over the shadow. Nearby holes can exchange gas through tidal streams, orbit one another or merge on contact. A merger combines the remaining gas in both disks. Two cold holes can merge in darkness.
 
@@ -44,6 +44,8 @@ Debris inherits the incoming orbit with a spread in position and velocity across
 ### Comet count
 
 Hold **C** in fullscreen or windowed mode to change the target count on all displays. These shortcuts enable comets if they are off. The range is **1 to 100**, with **3** by default.
+
+Black holes have a separate count. For example, `comets 3/3  holes 1` in the window title means three active comets and one black hole. Counts include bodies still in flight outside the view. When a comet collapses or a hole consumes one, vacancies refill one at a time at the usual 5–8 comet-second intervals. Merging two holes or losing a hole offscreen creates no comet vacancy.
 
 | Key while holding C | Action |
 | --- | --- |
@@ -105,9 +107,11 @@ The camera starts stationary at 1x, the closest view. Only **T** enables trackin
 
 With **B** on, close pairs stretch as they fill their approximate Roche lobes. When one ordinary comet has more than twice the mass of the other, a close flyby can strip 8–45% of the smaller comet's mass into two streams. Its surviving core becomes smaller and dimmer, recoils and can return for another pass. Similar-mass pairs retain gradual mass transfer and can still graze, merge or break apart on impact.
 
-With a target of three to five, comets start on a loose ring and move in the same direction, within about 15° of the tangent before drift correction. Initial kinetic energy is 54–62% of the magnitude of the group's gravitational potential energy. This gives the ring room to expand while keeping total energy negative. If a pair looks likely to collide early, the launch velocities favor more uniform rotation. Encounters, mergers and escapes remain possible.
+With a target of three to five, comets start on a loose ring around the current view center. At 1x, each starts 25–35% of the shorter screen dimension from the center. Zooming out widens future formations in world space by `zoom^(-2/3)`. At 0.3x the ring still spans roughly 40% of the shorter dimension. The wider orbits take longer to develop. Changing zoom leaves existing trajectories intact.
 
-With three to five comets, replacements fade in near the visible group. With **B** on, ordinary arrivals favor positions at least 0.40 world units from each existing body, measured center to center. Closer positions remain possible in crowded views.
+Each comet starts with a mix of its own near-tangential velocity and a shared rotation about the center of mass. The two contribute equally at first. If a pair looks likely to collide early, the simulation also tries 75% shared rotation and keeps the safer start. Initial kinetic energy stays at 54–62% of the magnitude of the group's gravitational potential energy. Encounters, mergers and escapes remain possible.
+
+Ordinary arrivals in these groups fade in around the visible center of mass, with the launch region shifted inward near the edges. Their launch radius and preferred spacing grow with the same zoom factor. At 1x on a landscape display, arrivals start 0.56–0.78 world units from the launch region's center and favor a gap of at least 0.40 world units from every other nucleus. With **B** on, the preferred gap stays at least 0.40 even in narrow windows. Crowded views can still force closer starts.
 
 Most replacements start close to a tangent around the group's center of mass. Each arrival gets a speed before its direction is selected, so reducing drift cannot favor slower launches. The speed is normally 71–83% of the relative escape speed estimated from the combined mass of the newcomer and the visible group. Near the middle of the view, launch selection favors clear paths that minimize group drift. As the visible center of mass moves from 20% to 85% of the way to the edge, the preference for a slow drift back toward the middle increases smoothly. Only the new comet's initial conditions change. If a body and its tail disappear and its current heading misses the view, a new comet takes its place while the rest of the group remains in view.
 
@@ -123,7 +127,7 @@ There is one exception to free arrivals. With tracking on, if the tracked black 
 
 Merged nuclei rotate and cool. Vacant slots after mergers refill at intervals of 5–8 comet seconds. To bound gravity during continuous replenishment, the model treats incoming mass above 40 units per body as escaping outflow.
 
-At six or more comets, bound bodies keep interacting beyond the widest view. When a comet and its trail leave the screen, a spare can enter if the visible count falls below the target. The delay is 2–4 comet seconds for 6–10 bodies, 4–6 for 11–25 and 5–8 above 25. A return cancels a pending replacement. Up to two spares are allowed, capped at 100 bodies total. Returning bodies can temporarily bring the count above the target. Further launches wait for a deficit. The gravity multiplier still depends on the target count.
+At six or more comets, bound bodies keep interacting beyond the widest view. When a comet and its trail leave the screen, a spare can enter if the visible comet count falls below the target. The delay is 2–4 comet seconds for 6–10 comets, 4–6 for 11–25 and 5–8 above 25. A return cancels a pending replacement. Up to two spares are allowed within the 100-comet limit. Returning comets can temporarily bring the count above the target. Further launches wait for a deficit. The gravity multiplier still depends on the target comet count.
 
 With **B** on, glancing impacts transfer some orbital motion into spin and can leave both bodies intact. A merging pair scatters up to 18 fragments around a growing nucleus with cooling fissures. Some debris falls back. Nearby fragments moving at similar speeds can coalesce into tiny satellites with curved trails. Satellites feel the gravity of all comet nuclei and can escape or be captured by another body.
 

@@ -189,13 +189,15 @@ static void localEntry(Comet& c, std::span<const Comet> bodies, uint32_t key, un
         const float speed = .04f*fade((edge-.20f)/.65f);
         desiredDrift = mul(center,-speed/std::sqrt(norm2(center)));
     }
-    const float scale = std::min(aspect,1.f);
+    const float scale = std::min(aspect,1.f)*formationScale(zoom);
+    // Keep newcomers visually separate even when physical contacts are disabled.
+    preferredGap = std::max(preferredGap,.40f*scale);
     center.x = std::clamp(center.x,-.82f*aspect/zoom,.82f*aspect/zoom);
     center.y = std::clamp(center.y,-.82f/zoom,.82f/zoom);
     const float attraction = gravity*(3.f/target);
     // Choose the orbital scale once per arrival. Optimizing drift across
     // candidate directions must not systematically select the slowest orbit.
-    const float radius = scale*(.40f+.24f*unit(key+90));
+    const float radius = scale*(.56f+.22f*unit(key+90));
     const float fraction = .71f+.12f*unit(key+91);
     // Relative escape speed of the newcomer and the visible group. Both
     // move about their common center, especially for comparable masses.
@@ -204,13 +206,12 @@ static void localEntry(Comet& c, std::span<const Comet> bodies, uint32_t key, un
     float best = -1.f;
     for (unsigned i = 0; i < 24; ++i) {
         const auto k = mix(key+100+i);
-        const float angle = DirectX::XM_2PI*unit(k);
+        // A final ray toward the view center always fits and preserves the
+        // orbital radius used to calculate the speed, even near a corner.
+        const float angle = i == 23 && best < 0.f ? std::atan2(-center.y,-center.x) : DirectX::XM_2PI*unit(k);
         const Vec radial{std::cos(angle),std::sin(angle)};
-        Vec p = add(center,mul(radial,radius));
-        if (std::abs(p.x)*zoom > .94f*aspect || std::abs(p.y)*zoom > .94f) {
-            if (i != 23) continue;
-            p = mul(radial,radius);
-        }
+        const Vec p = add(center,mul(radial,radius));
+        if (std::abs(p.x)*zoom > .94f*aspect || std::abs(p.y)*zoom > .94f) continue;
         c.position = add(focus,p);
         const float side = unit(k+2) < .20f ? -1.f : 1.f;
         const float heading = angle+side*DirectX::XM_PIDIV2+.80f*(unit(k+3)-.5f);

@@ -477,11 +477,18 @@ void run(Renderer& renderer) {
         ++frames;
         const double interval = duration<double>(now-report).count();
         if (interval >= 5.) {
+            unsigned comets = 0, targetComets = 0, holes = 0;
+            for (const auto& screen : state.screens) {
+                if (state.black || !screen->active() || !screen->effects.comets.enabled) continue;
+                comets += screen->simulation->cometCount();
+                targetComets += screen->effects.cometCount;
+                holes += screen->simulation->blackHoleCount();
+            }
             wchar_t line[224];
-            swprintf_s(line,L"Noctilume  %ls  zoom %.2fx  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  fireworks %.2fx  BH %ls%.2f  seed %u\n",
+            swprintf_s(line,L"Noctilume  %ls  zoom %.2fx  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u/%u  holes %u  fireworks %.2fx  BH %ls%.2f  seed %u\n",
                        state.effects.tracking ? L"tracking" : L"fixed",state.effects.targetZoom(),
                        frames/interval,1000.*interval/frames,brightness,rate,
-                       state.effects.comets.enabled ? state.effects.cometCount : 0u,
+                       comets,targetComets,holes,
                        state.effects.fireworks.enabled ? state.effects.fireworkRate() : 0.,
                        state.effects.blackHoles ? L"" : L"off ",state.effects.collapseMass(),state.seed);
             OutputDebugStringW(line);

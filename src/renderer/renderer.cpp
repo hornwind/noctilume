@@ -241,6 +241,7 @@ void Renderer::draw(Surface& surface, const scene::Frame* frame) {
             float center[4], motion[4], crop[4], viewport[4], appearance[4];
         };
         constexpr unsigned capacity = 25;
+        static_assert(scene::maxBodies <= 5*capacity);
         static_assert(sizeof(LensRecord) == 80);
         LensRecord records[capacity]{};
         D3D11_BOX boxes[capacity]{};

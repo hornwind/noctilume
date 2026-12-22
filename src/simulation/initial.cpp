@@ -4,8 +4,8 @@
 namespace scene {
 using DirectX::XMFLOAT2;
 
-// Start from the v0.2.0 ring. Keep its variation where possible, then
-// progressively narrow the spread if a pair starts on a collision course.
+// Share part of the rotation about the barycenter to delay early crossings.
+// Keep the remaining seeded variation unless a pair risks a close encounter.
 static void prepareRing(std::span<Comet> bodies, float attraction, XMFLOAT2 momentum, float mass,
                         float energyRatio) {
     std::array<XMFLOAT2,5> original{}, best{};
@@ -28,7 +28,7 @@ static void prepareRing(std::span<Comet> bodies, float attraction, XMFLOAT2 mome
     }
     const float omega = std::sqrt(binding/std::max(inertia,1.e-12f));
     float bestClearance = -1.f;
-    for (float blend : {0.f,.25f,.5f,.75f}) {
+    for (float blend : {.5f,.75f}) {
         float kinetic = 0.f;
         for (size_t i = 0; i < bodies.size(); ++i) {
             auto& c = bodies[i];
@@ -57,24 +57,26 @@ static void prepareRing(std::span<Comet> bodies, float attraction, XMFLOAT2 mome
 }
 
 void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed) {
-    auto bodies = activeComets();
+    auto bodies = activeBodies();
     const float phase = DirectX::XM_2PI*unit(layoutSeed+711);
     const float paletteStart = unit(layoutSeed ^ 0x94d049bbu);
-    if (cometCount <= 5) {
+    if (bodyCount <= 5) {
         XMFLOAT2 momentum{};
         float total = 0;
-        for (unsigned i = 0; i < cometCount; ++i) {
+        const float extent = std::min(1.f,aspect)*(bodyCount >= 3 ? formationScale(zoom) : 1.f);
+        for (unsigned i = 0; i < bodyCount; ++i) {
             auto& c = bodies[i];
             const auto key = mix(layoutSeed+712+i);
-            launch(c,phase+DirectX::XM_2PI*i/cometCount+.5f*(unit(key+5)-.5f),
-                   aspect,key,.54f*(unit(key+2)-.5f));
-            const float hue = paletteStart+float(i)/cometCount;
+            const float radius = bodyCount >= 3 ? .50f+.20f*unit(key) : .36f+.24f*unit(key);
+            launch(c,phase+DirectX::XM_2PI*i/bodyCount+.5f*(unit(key+5)-.5f),
+                   radius*extent,key,.54f*(unit(key+2)-.5f));
+            const float hue = paletteStart+float(i)/bodyCount;
             c.hue = hue-std::floor(hue);
             momentum.x += c.velocity.x*c.mass;
             momentum.y += c.velocity.y*c.mass;
             total += c.mass;
         }
-        if (cometCount == 2) {
+        if (bodyCount == 2) {
             const auto& a = bodies[0];
             const auto& b = bodies[1];
             const float separation = std::hypot(a.position.x-b.position.x,a.position.y-b.position.y);
@@ -84,7 +86,7 @@ void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed
                 c.velocity.x = scale*(c.velocity.x-momentum.x/total);
                 c.velocity.y = scale*(c.velocity.y-momentum.y/total);
             }
-        } else if (cometCount >= 3) {
+        } else if (bodyCount >= 3) {
             prepareRing(bodies,attraction,momentum,total,.54f+.08f*unit(layoutSeed+710));
         }
     } else {
@@ -93,12 +95,12 @@ void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed
         const bool ring = choice < .4f;
         const bool clustered = choice >= .7f && choice < .9f;
         const bool central = choice >= .9f;
-        const unsigned groups = clustered ? std::min(3u,cometCount/2) : 1u;
-        for (unsigned i = 0; i < cometCount; ++i) {
+        const unsigned groups = clustered ? std::min(3u,bodyCount/2) : 1u;
+        for (unsigned i = 0; i < bodyCount; ++i) {
             const auto key = mix(layoutSeed+712+i);
             auto& c = bodies[i];
-            launch(c,0,aspect,key,0);
-            const float hue = paletteStart+float(i)/cometCount;
+            launch(c,0,0,key,0);
+            const float hue = paletteStart+float(i)/bodyCount;
             c.hue = hue-std::floor(hue);
             bool placed = false;
             for (unsigned attempt = 0; attempt < 64 && !placed; ++attempt) {
@@ -106,20 +108,20 @@ void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed
                 float angle = DirectX::XM_2PI*unit(k);
                 float radius = extent*(.12f+.55f*std::sqrt(unit(k+1)));
                 if (ring) {
-                    angle = phase+DirectX::XM_2PI*(i+.35f*(unit(k)-.5f))/cometCount;
+                    angle = phase+DirectX::XM_2PI*(i+.35f*(unit(k)-.5f))/bodyCount;
                     // Widen the annulus for dense starts without moving it off screen.
-                    const float width = std::clamp(.004f*cometCount,.12f,.4f);
+                    const float width = std::clamp(.004f*bodyCount,.12f,.4f);
                     radius = extent*(.46f+width*unit(k+1));
                 } else if (clustered) {
                     angle = phase+DirectX::XM_2PI*(i%groups)/groups;
                     const float local = DirectX::XM_2PI*unit(k);
                     const float spread = std::max(extent*.19f,
-                        .045f*std::sqrt(float(cometCount)/groups));
+                        .045f*std::sqrt(float(bodyCount)/groups));
                     const float distance = spread*std::sqrt(unit(k+1));
                     c.position = {extent*.43f*std::cos(angle)+distance*std::cos(local),
                                   extent*.43f*std::sin(angle)+distance*std::sin(local)};
-                } else if (central && i < (cometCount*2)/3) {
-                    radius = std::max(extent*.25f,.045f*std::sqrt(float(cometCount)))
+                } else if (central && i < (bodyCount*2)/3) {
+                    radius = std::max(extent*.25f,.045f*std::sqrt(float(bodyCount)))
                         *std::sqrt(unit(k+1));
                 } else if (central) {
                     radius = extent*(.52f+.22f*unit(k+1));
@@ -134,16 +136,16 @@ void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed
             }
             if (!placed) {
                 // Restart the whole layout on a grid with physical clearance.
-                const unsigned side = unsigned(std::ceil(std::sqrt(float(cometCount))));
+                const unsigned side = unsigned(std::ceil(std::sqrt(float(bodyCount))));
                 const float spacing = std::max(.08f,.052f*std::cbrt(maxMass));
                 const auto gridPosition = [&](unsigned j) -> XMFLOAT2 {
                     return {spacing*(float(j%side)-.5f*float(side-1)),
                             spacing*(float(j/side)-.5f*float(side-1))};
                 };
-                for (unsigned j = 0; j < cometCount; ++j) {
+                for (unsigned j = 0; j < bodyCount; ++j) {
                     if (j > i) {
-                        launch(bodies[j],0,aspect,mix(layoutSeed+712+j),0);
-                        const float color = paletteStart+float(j)/cometCount;
+                        launch(bodies[j],0,0,mix(layoutSeed+712+j),0);
+                        const float color = paletteStart+float(j)/bodyCount;
                         bodies[j].hue = color-std::floor(color);
                     }
                     bodies[j].position = gridPosition(j);
@@ -152,7 +154,7 @@ void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed
             }
         }
         const float sense = unit(layoutSeed+802) < .5f ? -1.f : 1.f;
-        for (unsigned i = 0; i < cometCount; ++i) {
+        for (unsigned i = 0; i < bodyCount; ++i) {
             auto& c = bodies[i];
             const auto k = mix(layoutSeed+900+i);
             const float direction = sense*(unit(k) < .85f ? 1.f : -1.f);
@@ -173,7 +175,7 @@ void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed
             momentum.y += c.mass*c.velocity.y;
         }
         float kinetic = 0, binding = 0;
-        for (unsigned i = 0; i < cometCount; ++i) {
+        for (unsigned i = 0; i < bodyCount; ++i) {
             auto& c = bodies[i];
             c.velocity.x -= momentum.x/total;
             c.velocity.y -= momentum.y/total;
@@ -184,7 +186,7 @@ void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed
         const float band = unit(layoutSeed+803), u = unit(layoutSeed+804);
         const float base = band < .10f ? .20f+.15f*u : band < .30f ? .35f+.10f*u
             : band < .70f ? .45f+.10f*u : band < .95f ? .55f+.20f*u : .75f+.20f*u;
-        const float q = .5f+(base-.5f)*std::min(1.f,std::sqrt(5.f/cometCount));
+        const float q = .5f+(base-.5f)*std::min(1.f,std::sqrt(5.f/bodyCount));
         if (kinetic > 1e-12f) {
             const float scale = std::sqrt(q*binding/kinetic);
             for (auto& c : bodies) { c.velocity.x *= scale; c.velocity.y *= scale; }
