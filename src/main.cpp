@@ -126,7 +126,8 @@ void adjust(WPARAM arrow) {
         level = std::clamp(level + (arrow == VK_UP ? 1 : -1), effect ? -16 : -12, effect ? 16 : 24);
     } else {
         auto& rate = effect ? effect->speed : state.colorRate;
-        rate = std::clamp(rate + (arrow == VK_RIGHT ? 1 : -1), effect ? -12 : -6, effect ? 12 : 8);
+        const int maximum = effect == &state.effects.comets ? scene::Effects::maxCometSpeed : effect ? 12 : 8;
+        rate = std::clamp(rate + (arrow == VK_RIGHT ? 1 : -1), effect ? -12 : -6, maximum);
     }
 }
 
@@ -167,7 +168,7 @@ int printHelp() {
         "  Hold C with 1-9     Set the comet count directly\r\n"
         "  Hold C with + or -  Raise / lower the comet count (1 to 100)\r\n"
         "  Hold F with + or -  Raise / lower the scheduled firework rate (0.25x to 4x)\r\n"
-        "  Tap B               Toggle black holes\r\n"
+        "  Tap B               Toggle black holes, collisions and mass transfer\r\n"
         "  Hold B with +/- or Right/Left  Raise / lower the collapse threshold\r\n"
         "\r\nGlobal controls\r\n"
         "  Up / Down           Brighten / dim the scene\r\n"

@@ -154,11 +154,16 @@ float4 nucleuspsMain(NucleusOut i) : SV_Target {
     float resolved = smoothstep(2.0,5.5,diameter);
     float detail = smoothstep(5,13,diameter);
     float3 tint = i.tintPhase.rgb;
-    float3 soft = tint * (.68*exp2(-9*dot(uv,uv)));
+    float comaR2 = dot(uv,uv);
+    float coma = exp2(-3.1*comaR2) * (1-smoothstep(.58,1,comaR2));
+    float3 soft = tint * (.68*exp2(-9*comaR2) + .17*coma);
     [branch] if (resolved <= 0) return float4(soft,1);
     // The donor extends toward its companion, with a narrow L1 neck.
-    float envelope = exp2(-4*(along*along + across*across*(1+stretch)))
-                   * saturate(1-dot(uv,uv)) * (.10 + .20*stretch);
+    // The thin coma reaches roughly twice the solid diameter. Its broad
+    // falloff overlaps the first trail kernels without a hard outer edge.
+    float tidalComa = exp2(-4*(along*along + across*across*(1+stretch)))
+                    * saturate(1-comaR2) * .10*stretch;
+    float envelope = .17*coma + tidalComa;
     float width = .46 * (1 - .38*stretch*smoothstep(-.30,.53,along));
     float2 body = float2(along/(.46+.16*stretch),across/width);
     float coreR = length(body);
@@ -166,8 +171,9 @@ float4 nucleuspsMain(NucleusOut i) : SV_Target {
     float neck = (1-smoothstep(neckWidth,neckWidth+.055,abs(across)))
                * smoothstep(.27,.44,along) * (1-smoothstep(.72,.96,along)) * stretch;
     // Broad rotating lobes survive downsampling better than a noise texture.
-    float sn, cs;
-    sincos(i.tintPhase.w,sn,cs);
+    float ringSin, ringCos;
+    sincos(.5*i.tintPhase.w,ringSin,ringCos);
+    float sn = 2*ringSin*ringCos, cs = ringCos*ringCos-ringSin*ringSin;
     // Keep the rock's rotation independent of the current tidal axis.
     float2 world = axis*body.x + float2(-axis.y,axis.x)*body.y;
     float2 q = float2(cs*world.x+sn*world.y,-sn*world.x+cs*world.y);
@@ -202,7 +208,7 @@ float4 nucleuspsMain(NucleusOut i) : SV_Target {
     float arcAA = max(.025,.55*fwidth(dist));
     float arc = 1-smoothstep(.012,.024+arcAA,abs(dist-.76));
     float2 dir = orbit/max(.01,dist);
-    float2 grain = float2(cs*dir.x+sn*dir.y,-sn*dir.x+cs*dir.y);
+    float2 grain = float2(ringCos*dir.x+ringSin*dir.y,-ringSin*dir.x+ringCos*dir.y);
     float knots = saturate(.35+.50*grain.x+.25*sin(12*grain.y+3*grain.x));
     float front = 1-edge*smoothstep(-.1,.1,orbit.y);
     light += (tint+.35*ember) * (arc*front*knots*heat*.68);

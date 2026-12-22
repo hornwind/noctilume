@@ -48,9 +48,6 @@ struct Comet {
     unsigned head{}, count{};
     bool turning{}, tracked{}, covered{}, incoming{};
     uint64_t reserveAt{}, escapeAt{}, recheckAt{};
-    uint64_t stableSince{};
-    uint32_t neighborhood{}, disruptions{};
-    float typicalRadius{};
     Remnant core{};
 };
 struct ExternalField {
@@ -72,7 +69,7 @@ struct Debris {
     unsigned head{}, count{};
     // Display only. The integrator always uses position and velocity above.
     DirectX::XMFLOAT2 previousRadius{}, displayOffset{};
-    float phaseOffset{};
+    float phaseOffset{}, radialOffset{};
 };
 constexpr int curtainSegments = 320;
 constexpr int maxCurtains = 10, starCopies = 4; // Four sky patches plus the fixed pair during a crossfade.
@@ -119,12 +116,21 @@ struct Effect {
         if (value && !enabled) restart = true;
         enabled = value;
     }
-    void update(double dt, double paletteDelta, float smoothing);
+    void update(double elapsed, double paletteDelta, float smoothing);
+    void updateAtSpeed(double dt, double paletteDelta, float smoothing) {
+        update(dt*std::exp2(speed*.25),paletteDelta,smoothing);
+    }
 };
 
 struct Effects {
-    static constexpr int defaultCometSpeed = 1;
+    // Insert an exact 6x setting between the regular 5.66x and 6.73x stops.
+    static constexpr int defaultCometSpeed = 11, maxCometSpeed = 13;
     Effect comets{.speed = defaultCometSpeed}, stars, aurora, fireworks;
+    double cometRate() const {
+        const int step = comets.speed;
+        if (step == defaultCometSpeed) return 6.;
+        return std::exp2(.25*(step > defaultCometSpeed ? step-1 : step));
+    }
     unsigned cometCount = defaultComets;
     bool blackHoles = true;
     static constexpr int maxCollapseStep = 4;
@@ -169,7 +175,8 @@ class Scene {
     std::array<TrailEcho,fadingTrails> echoes{};
     unsigned nextEcho{};
     void leaveTrail(const Comet& c);
-    bool following{};
+    float trackingRate{}; // Physics seconds per real second, zero when tracking is off.
+    float preferredLaunchGap{}; // World units between centers for local arrivals.
     uint64_t ticks{};
     DirectX::XMFLOAT2 focus{}, panVelocity{};
     double originX{}, originY{};
@@ -179,14 +186,14 @@ class Scene {
     void updateCamera(float aspect, const Effects& effects, float dt);
     void selectGroup();
     void drawComets(Frame& frame, float aspect, float brightness, float colorPhase);
-    void advance(double seconds, float aspect, const Effects& effects);
+    void advance(double seconds, float aspect, const Effects& effects, float flightRate);
+    void advanceDebris(float dt, float gravity, float aspect, bool firstStep, bool contacts);
     void encounters(float dt, float gravity, float aspect, bool firstStep);
     void evolveRemnants(const Effects& effects, float rotationStep);
     uint64_t turnStartTick{};
     void restartFireworks();
     void restartStars();
-    void initializeComets(float aspect, float attraction);
-    void sampleNeighborhoods();
+    void initializeComets(float aspect, float attraction, uint32_t layoutSeed);
     void launch(Comet& body, float angle, float aspect, uint32_t key, float tangentOffset);
     void chooseEntry(Comet& body, float aspect, std::span<const Comet> existing, uint32_t key);
     void launchIncoming(Comet& body, float aspect, std::span<const Comet> existing);
