@@ -67,9 +67,6 @@ struct Debris {
     float energyRatio{};
     std::array<DirectX::XMFLOAT2,fragmentHistory> path{};
     unsigned head{}, count{};
-    // Display only. The integrator always uses position and velocity above.
-    DirectX::XMFLOAT2 previousRadius{}, displayOffset{};
-    float phaseOffset{}, radialOffset{};
 };
 constexpr int curtainSegments = 320;
 constexpr int maxCurtains = 10, starCopies = 4; // Four sky patches plus the fixed pair during a crossfade.
@@ -175,13 +172,21 @@ class Scene {
     std::array<TrailEcho,fadingTrails> echoes{};
     unsigned nextEcho{};
     void leaveTrail(const Comet& c);
+    // Two full departing groups fit alongside five live trails in the same frame budget.
+    struct DepartedTrail {
+        Comet comet;
+        uint64_t born{};
+    };
+    static constexpr unsigned departureSlots = 10;
+    static_assert((departureSlots+5)*segments <= trailBudget);
+    std::array<DepartedTrail,departureSlots> departed{};
+    unsigned nextDeparture{};
     float trackingRate{}; // Physics seconds per real second, zero when tracking is off.
     float preferredLaunchGap{}; // World units between centers for local arrivals.
     uint64_t ticks{};
     DirectX::XMFLOAT2 focus{}, panVelocity{};
     double originX{}, originY{};
     float zoom = 1.f, groupDelay{};
-    float departureFade{};
     float auroraTracking{};
     unsigned cameraReset{};
     void updateCamera(float aspect, const Effects& effects, float dt);

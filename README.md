@@ -21,7 +21,7 @@ All four effects and black holes start enabled. Tap an effect key to toggle it o
 
 Per-effect brightness ranges from 1/16x to 16x and speed from 1/8x to 8x. Adjustments use quarter-stop steps, with an extra 6x setting for comets.
 
-Comet flight starts at 6x. Press **C + Left** eleven times for 1x or **C + Right** twice for 8x. **R** restores 6x. Above 1x, the visible rotation of comet nuclei grows with the square root of flight speed. Debris rings turn at half the nucleus rate. Close, bound rocks and moons also use half the visual rotation factor. Their displayed angle and distance follow the same orbital phase. Plunging fragments follow their physical path into the nucleus. Gravity, collisions and capture still run at full flight speed.
+Comet flight starts at 6x. Press **C + Left** eleven times for 1x or **C + Right** twice for 8x. **R** restores 6x. Above 1x, the visible rotation of comet nuclei grows with the square root of flight speed. Debris rings turn at half the nucleus rate. Individual fragments and satellites follow their simulated trajectories at the selected flight speed. Their trails trace those same paths.
 
 ### Black holes
 
@@ -111,7 +111,7 @@ With three to five comets, replacements fade in near the visible group. With **B
 
 Most replacements start close to a tangent around the group's center of mass. Each arrival gets a speed before its direction is selected, so reducing drift cannot favor slower launches. The speed is normally 71–83% of the relative escape speed estimated from the combined mass of the newcomer and the visible group. Near the middle of the view, launch selection favors clear paths that minimize group drift. As the visible center of mass moves from 20% to 85% of the way to the edge, the preference for a slow drift back toward the middle increases smoothly. Only the new comet's initial conditions change. If a body and its tail disappear and its current heading misses the view, a new comet takes its place while the rest of the group remains in view.
 
-For targets of one to five, the group fades out over 0.35 seconds when all heads are offscreen or the last visible heads are moving outward past 90% of the distance to the edge. Trails do not delay the fade. A return to the interior reverses it, and a visible tracked black hole keeps the group active. A fresh seed then places up to three comets together in the current view. Solo and binary modes keep their selected counts. For targets of four or five, the remaining comets arrive one at a time at intervals of 5–8 comet seconds.
+For targets of one to five, a new group starts as soon as the last nucleus or black hole leaves the view. The old tails stay visible and continue fading at their previous rates while the new comets appear. A fresh seed places up to three comets together in the current view. Solo and binary modes keep their selected counts. For targets of four or five, the remaining comets arrive one at a time at intervals of 5–8 comet seconds.
 
 Groups of six or more start in a ring, a diffuse cloud, local concentrations or a central group with distant satellites. Each comet has a 15% chance of reversing the common rotation direction before drift correction. Initial energy varies less as the group grows.
 
