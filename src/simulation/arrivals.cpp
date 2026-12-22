@@ -165,10 +165,51 @@ static bool brakingPass(Comet& c, const Comet& hole, std::span<const Comet> bodi
     return false;
 }
 
-// Only the arriving body can change. Sample near-tangential launches around
-// the visible barycenter, favoring clearance and a gentle return from the edges.
+// Evaluate the visible survivors only when a departing comet frees a slot.
+// Energy in the center-of-mass frame separates internal motion from drift.
+bool Scene::canReform(float aspect) {
+    const auto bodies = activeBodies();
+    const auto visible = [&](const Comet& c) {
+        return std::abs(c.position.x-focus.x)*zoom <= aspect &&
+               std::abs(c.position.y-focus.y)*zoom <= 1.f;
+    };
+    const float g = gravity*(3.f/targetCount);
+    float mass = 0.f, binding = 0.f;
+    Vec center{}, momentum{};
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const auto& c = bodies[i];
+        if (!visible(c)) continue;
+        mass += c.mass;
+        center = add(center,mul(sub(c.position,focus),c.mass));
+        momentum = add(momentum,mul(c.velocity,c.mass));
+        for (const auto& b : bodies.first(i))
+            if (visible(b)) binding += g*c.mass*b.mass*potentialKernel(c.position,b.position);
+    }
+    if (mass <= 0.f) return false;
+    center = mul(center,1.f/mass);
+    const Vec drift = mul(momentum,1.f/mass);
+    float kinetic = 0.f, expansion = 0.f;
+    for (const auto& c : bodies) {
+        if (!visible(c)) continue;
+        const Vec velocity = sub(c.velocity,drift);
+        kinetic += .5f*c.mass*norm2(velocity);
+        expansion += c.mass*dot(sub(sub(c.position,focus),center),velocity);
+    }
+    if (binding > 0.f && kinetic >= binding && expansion > 0.f) return false;
+
+    // Can the group stay in view for roughly two orbital crossing times?
+    // Subtract camera velocity only for this framing estimate.
+    const float r = .55f*std::min(aspect,1.f)*formationScale(zoom);
+    const float horizon = 2.f*std::sqrt(r*r*r/(g*mass));
+    const Vec pan = trackingRate > 0.f ? mul(panVelocity,1.f/trackingRate) : Vec{};
+    const Vec future = add(center,mul(sub(drift,pan),horizon));
+    return std::abs(future.x)*zoom < aspect && std::abs(future.y)*zoom < 1.f;
+}
+
+// Estimate the relative orbit of the newcomer and the surviving group.
+// The existing bodies keep all of their recoil.
 static void localEntry(Comet& c, std::span<const Comet> bodies, uint32_t key, unsigned target,
-                       Vec focus, float zoom, float aspect, float preferredGap) {
+                       Vec focus, float zoom, float aspect, bool contacts, bool tracking) {
     Vec center{}, momentum{};
     float mass = 0.f;
     for (const auto& b : bodies) {
@@ -185,23 +226,23 @@ static void localEntry(Comet& c, std::span<const Comet> bodies, uint32_t key, un
     // fractions set the strength, world coordinates give the inward direction.
     const float edge = zoom*std::max(std::abs(center.x)/aspect,std::abs(center.y));
     Vec desiredDrift{};
-    if (edge > .20f) {
+    if (tracking && edge > .20f) {
         const float speed = .04f*fade((edge-.20f)/.65f);
         desiredDrift = mul(center,-speed/std::sqrt(norm2(center)));
     }
     const float scale = std::min(aspect,1.f)*formationScale(zoom);
     // Keep newcomers visually separate even when physical contacts are disabled.
-    preferredGap = std::max(preferredGap,.40f*scale);
+    const float preferredGap = .40f*(contacts ? std::max(1.f,scale) : scale);
     center.x = std::clamp(center.x,-.82f*aspect/zoom,.82f*aspect/zoom);
     center.y = std::clamp(center.y,-.82f/zoom,.82f/zoom);
     const float attraction = gravity*(3.f/target);
     // Choose the orbital scale once per arrival. Optimizing drift across
     // candidate directions must not systematically select the slowest orbit.
-    const float radius = scale*(.56f+.22f*unit(key+90));
-    const float fraction = .71f+.12f*unit(key+91);
+    const float orbit = scale*(tracking ? .56f+.22f*unit(key+90) : .42f+.22f*unit(key+90));
+    const float fraction = tracking ? .71f+.12f*unit(key+91) : .54f+.18f*unit(key+91);
     // Relative escape speed of the newcomer and the visible group. Both
     // move about their common center, especially for comparable masses.
-    const float speed = mass > 0.f ? fraction*std::sqrt(2.f*attraction*(mass+c.mass)/radius) : .16f;
+    const float speed = mass > 0.f ? fraction*std::sqrt(2.f*attraction*(mass+c.mass)/orbit) : .16f;
     Vec bestPosition{}, bestVelocity{};
     float best = -1.f;
     for (unsigned i = 0; i < 24; ++i) {
@@ -210,7 +251,7 @@ static void localEntry(Comet& c, std::span<const Comet> bodies, uint32_t key, un
         // orbital radius used to calculate the speed, even near a corner.
         const float angle = i == 23 && best < 0.f ? std::atan2(-center.y,-center.x) : DirectX::XM_2PI*unit(k);
         const Vec radial{std::cos(angle),std::sin(angle)};
-        const Vec p = add(center,mul(radial,radius));
+        const Vec p = add(center,mul(radial,orbit));
         if (std::abs(p.x)*zoom > .94f*aspect || std::abs(p.y)*zoom > .94f) continue;
         c.position = add(focus,p);
         const float side = unit(k+2) < .20f ? -1.f : 1.f;
@@ -223,7 +264,11 @@ static void localEntry(Comet& c, std::span<const Comet> bodies, uint32_t key, un
             const Vec r = sub(b.position,c.position);
             const float distance2 = norm2(r);
             // Penalize each close neighbor, but retain a fallback in crowded views.
-            if (distance2 < preferredGap*preferredGap) clearance *= .01f;
+            if (distance2 < preferredGap*preferredGap) {
+                if (tracking) clearance *= .01f;
+                else clearance = std::min(clearance,std::sqrt(distance2)/preferredGap);
+            }
+            if (!tracking && !contacts) continue;
             const float contact = b.core.radius+c.core.radius;
             const float gap = b.core.hole ? 6.f*b.core.radius+contact : 2.5f*contact;
             clearance = std::min(clearance,std::sqrt(distance2)/(1.5f*gap));
@@ -231,11 +276,23 @@ static void localEntry(Comet& c, std::span<const Comet> bodies, uint32_t key, un
                 clearance = std::min(clearance,pairPeriapsis(c,b,attraction)/gap);
         }
         const Vec residual = mul(add(momentum,mul(c.velocity,c.mass)),1.f/(mass+c.mass));
-        const float score = clearance/(1.f+norm2(sub(residual,desiredDrift))/(.01f+norm2(drift)));
+        float score = clearance;
+        if (tracking) {
+            score /= 1.f+norm2(sub(residual,desiredDrift))/(.01f+norm2(drift));
+        } else {
+            // Favor an orbit that fits in the frame, leaving room for the
+            // pair to turn. A clear, contained launch needs no further search.
+            const Vec barycenter = add(center,mul(radial,orbit*c.mass/(mass+c.mass)));
+            const Vec future = add(barycenter,mul(residual,2.f*orbit/speed));
+            const float reach = zoom*std::max((std::abs(future.x)+orbit)/aspect,
+                                              std::abs(future.y)+orbit);
+            score /= 1.f+4.f*std::max(0.f,reach-1.f);
+        }
         if (score > best) {
             best = score;
             bestPosition = c.position;
             bestVelocity = c.velocity;
+            if (!tracking && score >= 1.f) break;
         }
     }
     c.position = c.trail[0] = bestPosition;
@@ -269,7 +326,7 @@ void Scene::chooseEntry(Comet& c, float aspect, std::span<const Comet> existing,
         }
     }
     if (local) {
-        localEntry(c,existing,key,targetCount,focus,zoom,aspect,preferredLaunchGap);
+        localEntry(c,existing,key,targetCount,focus,zoom,aspect,contactsEnabled,trackingRate > 0.f);
         return;
     }
     if (targetCount > 5) {

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Comet orbits and arrivals
+
+- Groups of 3–5 comets start on a loose ring that widens when you zoom out. With **B** off, each comet keeps more of its own initial motion, allowing earlier close passes.
+- When a comet and its tail leave the view, the remaining bodies' motion determines what comes next. A replacement can join their orbit around a shared center of mass. If the group is breaking apart or drifting out of view, a new group forms near the center. The old bodies keep moving and can return.
+- In solo and binary modes, a new group starts when the last head leaves the view. The old tails continue to fade. Groups of six or more have more varied starting layouts and incoming paths.
+- Comet flight starts at 6× and can reach 12× with **C + Right**. On fast turns, fragments and satellites spread some of their light along their recent paths to soften the motion without changing their orbits.
+
+### Collisions and black holes
+
+- Tap **B** to switch black holes, collisions, mergers and mass transfer off or on together. With **B** off, comets and debris still attract one another. Returning black hole nuclei keep their mass and no longer displace visible comets.
+- Glancing impacts can throw off a fan of two to four fragments. Mergers can scatter up to 24 fragments, and a black hole can tear a passing comet into as many as 64. Each display now supports 256 fragments and satellites.
+- Bound streams spiral into black holes more gradually. Accretion disks drain and cool at half their previous rates.
+
 ## [0.4.0] - 2026-12-21
 
 ### Comets and debris

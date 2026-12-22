@@ -114,8 +114,9 @@ bool Scene::disrupt(const Comet& host, Comet& donor, Vec axis, float d, float g)
     donor.core.tidalHost = host.core.id;
     donor.core.exposure = 0.f;
     if (dot(axis,v) >= 0.f || donor.mass < .06f) return false;
-    std::array<Debris*,44> slots;
-    const unsigned wanted = full ? 44u : 8u+2u*unsigned(10.f*lost);
+    std::array<Debris*,64> slots;
+    const unsigned lightBudget = full ? 44u : 8u+2u*unsigned(10.f*lost);
+    const unsigned wanted = full ? unsigned(slots.size()) : lightBudget+2u*(lightBudget/4u);
     unsigned n = 0;
     for (auto& p : debris) {
         if (p.mass) continue;
@@ -169,6 +170,7 @@ bool Scene::disrupt(const Comet& host, Comet& donor, Vec axis, float d, float g)
         auto& p = *slots[j];
         p = {add(donor.position,offset),add(donor.velocity,kick),dm,donor.hue,
              donor.core.spin*(dm/donor.mass),host.core.id,0,Debris::Kind::Stream};
+        p.lightScale = std::min(1.f,float(lightBudget)/n);
         moment = add(moment,mul(offset,dm));
         momentum = add(momentum,mul(kick,dm));
         orbital += dm*cross(offset,kick);
@@ -189,7 +191,7 @@ bool Scene::disrupt(const Comet& host, Comet& donor, Vec axis, float d, float g)
 }
 
 void Scene::scatter(Comet& host, const Comet& donor, Vec axis, float g) {
-    std::array<Debris*,18> slots;
+    std::array<Debris*,24> slots;
     unsigned n = 0;
     for (auto& p : debris) {
         if (p.mass) continue;
@@ -228,6 +230,7 @@ void Scene::scatter(Comet& host, const Comet& donor, Vec axis, float g) {
         const float mass = loose/n;
         auto& p = *slots[j];
         p = {offset,relative,mass,donor.hue,0.f,host.core.id,0,Debris::Kind::Rock};
+        p.lightScale = std::min(1.f,18.f/n);
         moment = add(moment,mul(offset,mass));
         momentum = add(momentum,mul(relative,mass));
         orbital += mass*cross(offset,relative);
@@ -249,10 +252,16 @@ void Scene::clusterDebris(float g) {
     // Keep satellite motion entirely in the particle integrator. A source
     // ID identifies related fragments, never an orbit constraint.
     using Kind = Debris::Kind;
-    for (auto& a : debris) {
-        if (!a.mass || a.kind != Kind::Rock || a.age < 5) continue;
-        for (auto& b : debris) {
-            if (&a == &b || !b.mass || b.kind != Kind::Rock || b.source != a.source || b.age < 5) continue;
+    std::array<Debris*,maxDebris> rocks;
+    unsigned count = 0;
+    for (auto& p : debris)
+        if (p.mass && p.kind == Kind::Rock && p.age >= 5) rocks[count++] = &p;
+    for (unsigned i = 0; i < count; ++i) {
+        auto& a = *rocks[i];
+        if (!a.mass) continue;
+        for (unsigned j = i+1; j < count; ++j) {
+            auto& b = *rocks[j];
+            if (!b.mass || b.source != a.source) continue;
             const Vec r = sub(b.position,a.position), v = sub(b.velocity,a.velocity);
             const float m = a.mass+b.mass;
             if (norm2(r) > .016f*.016f || norm2(v) > 2.f*g*m/.016f) continue;
@@ -281,8 +290,8 @@ void Scene::leaveTrail(const Comet& c) {
 void Scene::evolveRemnants(const Effects& effects, float rotationStep) {
     const float threshold = effects.collapseMass();
     if (!effects.blackHoles && holeCount) {
-        // Make room for the returning merged nuclei before clearing their flags.
-        trimComets(targetCount > holeCount ? targetCount-holeCount : 0u);
+        // Returning nuclei already occupy storage. Let the surplus leave naturally.
+        drainingSurplus = bodyCount > targetCount;
         holeCount = 0;
         trackedHole = 0;
         groupDelay = 0.f;
@@ -321,9 +330,11 @@ void Scene::evolveRemnants(const Effects& effects, float rotationStep) {
         if (r.hole || r.opacity > 0.f) {
             // Fixed comet ticks. Drain the reservoir and let stored heat fade
             // independently, so multiple impacts can overlap smoothly.
-            const float inflow = r.disk*.0083f;
+            // Two steps reproduce the old unclipped reservoir and glow update.
+            // Inflow gain = 1.4 * (1 + sqrt(.9917)) / (sqrt(.9917) + sqrt(.994)).
+            const float inflow = r.disk*.00415865f;
             r.disk -= inflow;
-            r.glow = std::min(1.f,.994f*r.glow + 1.4f*inflow);
+            r.glow = std::min(1.f,.9969955f*r.glow + 1.402111f*inflow);
             r.azimuth = std::remainder(r.azimuth+std::copysign(.046f,r.spin),DirectX::XM_2PI);
             r.flow = std::remainder(r.flow+std::copysign(.022f,r.spin),DirectX::XM_2PI);
         }
@@ -358,7 +369,9 @@ void Scene::advanceDebris(float dt, float g, float aspect, bool firstStep, bool 
             // marginal and escaping material finish its ballistic arc.
             if (contacts && d2 < .32f*.32f && ((p.kind == Debris::Kind::Stream && p.energyRatio < -.16f) ||
                 (p.kind == Debris::Kind::Rock && p.age > 7))) {
-                const float drag = p.kind == Debris::Kind::Stream ? .36f : .58f;
+                // A bound stream around a hole loses momentum more gradually.
+                // Direct crossings of the capture radius still accrete immediately.
+                const float drag = p.kind == Debris::Kind::Rock ? .58f : c.core.hole ? .18f : .36f;
                 const Vec change = mul(sub(c.velocity,p.velocity),drag*dt);
                 p.velocity = add(p.velocity,change);
                 c.velocity = sub(c.velocity,mul(change,p.mass/c.mass));
@@ -572,6 +585,33 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
                             removeBody(second);
                         }
                     }
+                }
+            }
+            // Moderate oblique impacts abrade a little material without binding
+            // the pair. Near-tangent contacts have negligible normal impulse.
+            if (!energetic && grazing && normal < -.12f*std::sqrt(escape2) && b.mass > .12f) {
+                const float strength = std::min(1.f,-normal*std::abs(tangent)/escape2);
+                const unsigned wanted = 2u + unsigned(strength > .4f) + unsigned(strength > .7f);
+                std::array<Debris*,4> fan;
+                unsigned count = 0;
+                for (auto& p : debris) {
+                    if (p.mass) continue;
+                    fan[count++] = &p;
+                    if (count == wanted) break;
+                }
+                if (count < 2) continue;
+                const float budget = b.mass*.035f*strength;
+                // Use at most half the lost relative kinetic energy, including
+                // donor recoil. Eject from the trailing flank, clear of the host.
+                const float loss = -impulse*(2.f*normal+impulse)+drag*(2.f*tangent-drag);
+                const float available = .5f*loss*(a.mass*b.mass/total)*(1.f-budget/b.mass)/budget;
+                const float escape = 2.f*g*b.mass*potentialKernel({}, {1.08f*b.core.radius,0.f});
+                const float speed = std::sqrt(std::min(available,escape*(.60f+.55f*strength)));
+                const Vec side = mul(Vec{-axis.y,axis.x},-std::copysign(1.f,tangent));
+                for (unsigned j = 0; j < count; ++j) {
+                    const float slope = .2f+1.4f*float(j)/float(count-1);
+                    const Vec direction = mul(add(side,mul(axis,slope)),1.f/std::sqrt(1.f+slope*slope));
+                    shed(b,*fan[j],direction,budget/count,mul(direction,speed));
                 }
             }
             continue;

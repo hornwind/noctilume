@@ -25,7 +25,7 @@ constexpr unsigned defaultComets = 3, maxComets = 100;
 constexpr unsigned maxHoles = 25, maxBodies = maxComets + maxHoles;
 constexpr unsigned trailBudget = 18000;
 constexpr int segments = 1080;
-constexpr unsigned maxDebris = 128, fragmentHistory = 14, fragmentSamples = 3;
+constexpr unsigned maxDebris = 256, fragmentHistory = 14, fragmentSamples = 3;
 constexpr unsigned fadingTrails = 6, fadingSamples = 160;
 struct TrailEcho {
     std::array<DirectX::XMFLOAT2,fadingSamples> path;
@@ -68,6 +68,7 @@ struct Debris {
     unsigned age{};
     enum class Kind { Dust, Rock, Stream, Moon } kind{};
     float energyRatio{};
+    float lightScale = 1.f;
     std::array<DirectX::XMFLOAT2,fragmentHistory> path{};
     unsigned head{}, count{};
 };
@@ -125,11 +126,12 @@ struct Effect {
 
 struct Effects {
     // Insert an exact 6x setting between the regular 5.66x and 6.73x stops.
-    static constexpr int defaultCometSpeed = 11, maxCometSpeed = 13;
+    static constexpr int defaultCometSpeed = 11, maxCometSpeed = 16;
     Effect comets{.speed = defaultCometSpeed}, stars, aurora, fireworks;
     double cometRate() const {
         const int step = comets.speed;
         if (step == defaultCometSpeed) return 6.;
+        if (step == maxCometSpeed) return 12.;
         return std::exp2(.25*(step > defaultCometSpeed ? step-1 : step));
     }
     unsigned cometCount = defaultComets;
@@ -189,7 +191,8 @@ class Scene {
     std::array<DepartedTrail,departureSlots> departed{};
     unsigned nextDeparture{};
     float trackingRate{}; // Physics seconds per real second, zero when tracking is off.
-    float preferredLaunchGap{}; // World units between centers for local arrivals.
+    bool contactsEnabled{}; // Initial formations and arrivals use the current B setting.
+    bool drainingSurplus{}; // Returning nuclei temporarily count as extra comets.
     uint64_t ticks{};
     DirectX::XMFLOAT2 focus{}, panVelocity{};
     double originX{}, originY{};
@@ -200,7 +203,8 @@ class Scene {
     void selectGroup();
     bool groupLeaving(float aspect) const;
     void restartGroup(float aspect);
-    void drawComets(Frame& frame, float aspect, float brightness, float colorPhase);
+    bool canReform(float aspect);
+    void drawComets(Frame& frame, float aspect, float brightness, float colorPhase, float flightRate);
     void advance(double seconds, float aspect, const Effects& effects, float flightRate);
     void advanceDebris(float dt, float gravity, float aspect, bool firstStep, bool contacts);
     void encounters(float dt, float gravity, float aspect, bool firstStep);
@@ -208,7 +212,7 @@ class Scene {
     uint64_t turnStartTick{};
     void restartFireworks();
     void restartStars();
-    void initializeComets(float aspect, float attraction, uint32_t layoutSeed);
+    void initializeComets(float aspect, float attraction, uint32_t layoutSeed, unsigned first = 0);
     void launch(Comet& body, float angle, float radius, uint32_t key, float tangentOffset);
     void chooseEntry(Comet& body, float aspect, std::span<const Comet> existing, uint32_t key);
     void launchIncoming(Comet& body, float aspect, std::span<const Comet> existing);

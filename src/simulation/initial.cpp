@@ -4,10 +4,9 @@
 namespace scene {
 using DirectX::XMFLOAT2;
 
-// Share part of the rotation about the barycenter to delay early crossings.
-// Keep the remaining seeded variation unless a pair risks a close encounter.
+// Only starts with physical contacts need protection against an early merger.
 static void prepareRing(std::span<Comet> bodies, float attraction, XMFLOAT2 momentum, float mass,
-                        float energyRatio) {
+                        float energyRatio, bool contacts) {
     std::array<XMFLOAT2,5> original{}, best{};
     XMFLOAT2 center{};
     float binding = 0.f, inertia = 0.f;
@@ -22,6 +21,25 @@ static void prepareRing(std::span<Comet> bodies, float attraction, XMFLOAT2 mome
     center.x /= mass;
     center.y /= mass;
     const XMFLOAT2 drift{momentum.x/mass,momentum.y/mass};
+    if (!contacts) {
+        // A close pass is safe here. Keep individual headings and speed ratios
+        // in the center-of-mass frame, rescaling only very cold or hot starts.
+        float kinetic = 0.f;
+        for (auto& c : bodies) {
+            c.velocity.x -= drift.x;
+            c.velocity.y -= drift.y;
+            kinetic += .5f*c.mass*(c.velocity.x*c.velocity.x+c.velocity.y*c.velocity.y);
+        }
+        const float target = std::clamp(kinetic,.25f*binding,.75f*binding);
+        if (target != kinetic && kinetic > 0.f) {
+            const float scale = std::sqrt(target/kinetic);
+            for (auto& c : bodies) {
+                c.velocity.x *= scale;
+                c.velocity.y *= scale;
+            }
+        }
+        return;
+    }
     for (const auto& c : bodies) {
         const float x = c.position.x-center.x, y = c.position.y-center.y;
         inertia += c.mass*(x*x+y*y);
@@ -56,27 +74,49 @@ static void prepareRing(std::span<Comet> bodies, float attraction, XMFLOAT2 mome
     for (size_t i = 0; i < bodies.size(); ++i) bodies[i].velocity = best[i];
 }
 
-void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed) {
-    auto bodies = activeBodies();
-    const float phase = DirectX::XM_2PI*unit(layoutSeed+711);
+void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed, unsigned first) {
+    const auto survivors = activeBodies().first(first);
+    auto bodies = activeBodies().subspan(first);
+    const unsigned count = unsigned(bodies.size());
+    float phase = DirectX::XM_2PI*unit(layoutSeed+711);
     const float paletteStart = unit(layoutSeed ^ 0x94d049bbu);
-    if (bodyCount <= 5) {
+    if (count <= 5) {
         XMFLOAT2 momentum{};
         float total = 0;
-        const float extent = std::min(1.f,aspect)*(bodyCount >= 3 ? formationScale(zoom) : 1.f);
-        for (unsigned i = 0; i < bodyCount; ++i) {
+        const float extent = std::min(1.f,aspect)*(count >= 3 ? formationScale(zoom) : 1.f);
+        if (!survivors.empty()) {
+            // Rotate the new positions away from surviving bodies without changing their paths.
+            float best = -1.f, chosen = phase;
+            for (unsigned attempt = 0; attempt < 8; ++attempt) {
+                const float candidate = phase+DirectX::XM_2PI*attempt/8.f;
+                float clearance = INFINITY;
+                for (unsigned i = 0; i < count; ++i) {
+                    const auto key = mix(layoutSeed+712+i);
+                    const float radius = extent*(.50f+.20f*unit(key));
+                    const float angle = candidate+DirectX::XM_2PI*i/count+.5f*(unit(key+5)-.5f);
+                    const float x = focus.x+radius*std::cos(angle), y = focus.y+radius*std::sin(angle);
+                    for (const auto& b : survivors) {
+                        const float dx = x-b.position.x, dy = y-b.position.y;
+                        clearance = std::min(clearance,dx*dx+dy*dy);
+                    }
+                }
+                if (clearance > best) { best = clearance; chosen = candidate; }
+            }
+            phase = chosen;
+        }
+        for (unsigned i = 0; i < count; ++i) {
             auto& c = bodies[i];
             const auto key = mix(layoutSeed+712+i);
-            const float radius = bodyCount >= 3 ? .50f+.20f*unit(key) : .36f+.24f*unit(key);
-            launch(c,phase+DirectX::XM_2PI*i/bodyCount+.5f*(unit(key+5)-.5f),
+            const float radius = count >= 3 ? .50f+.20f*unit(key) : .36f+.24f*unit(key);
+            launch(c,phase+DirectX::XM_2PI*i/count+.5f*(unit(key+5)-.5f),
                    radius*extent,key,.54f*(unit(key+2)-.5f));
-            const float hue = paletteStart+float(i)/bodyCount;
+            const float hue = paletteStart+float(i)/count;
             c.hue = hue-std::floor(hue);
             momentum.x += c.velocity.x*c.mass;
             momentum.y += c.velocity.y*c.mass;
             total += c.mass;
         }
-        if (bodyCount == 2) {
+        if (count == 2) {
             const auto& a = bodies[0];
             const auto& b = bodies[1];
             const float separation = std::hypot(a.position.x-b.position.x,a.position.y-b.position.y);
@@ -86,8 +126,8 @@ void Scene::initializeComets(float aspect, float attraction, uint32_t layoutSeed
                 c.velocity.x = scale*(c.velocity.x-momentum.x/total);
                 c.velocity.y = scale*(c.velocity.y-momentum.y/total);
             }
-        } else if (bodyCount >= 3) {
-            prepareRing(bodies,attraction,momentum,total,.54f+.08f*unit(layoutSeed+710));
+        } else if (count >= 3) {
+            prepareRing(bodies,attraction,momentum,total,.54f+.08f*unit(layoutSeed+710),contactsEnabled);
         }
     } else {
         const float extent = std::min(1.f,aspect);
