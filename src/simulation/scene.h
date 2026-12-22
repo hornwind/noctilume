@@ -181,10 +181,13 @@ class Scene {
     DirectX::XMFLOAT2 focus{}, panVelocity{};
     double originX{}, originY{};
     float zoom = 1.f, groupDelay{};
+    float departureFade{};
     float auroraTracking{};
     unsigned cameraReset{};
     void updateCamera(float aspect, const Effects& effects, float dt);
     void selectGroup();
+    bool groupLeaving(float aspect) const;
+    void restartGroup(float aspect);
     void drawComets(Frame& frame, float aspect, float brightness, float colorPhase);
     void advance(double seconds, float aspect, const Effects& effects, float flightRate);
     void advanceDebris(float dt, float gravity, float aspect, bool firstStep, bool contacts);

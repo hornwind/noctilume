@@ -52,6 +52,71 @@ float pairPeriapsis(const Comet& a, const Comet& b, float attraction) {
     return p/(1.f+std::sqrt(std::max(0.f,1.f+p*(norm2(v)/mu-2.f/d))));
 }
 
+// A line can look like a direct hit in the view even if the hole is moving.
+// Check the apparent aim and the gravitationally focused pass separately.
+static float holeClearance(const Comet& c, std::span<const Comet> bodies, float attraction,
+                           Vec focus, float zoom, float aspect, float minSine) {
+    float score = 1.f;
+    for (const auto& b : bodies) {
+        if (&b == &c || !b.core.hole) continue;
+        const Vec offset = mul(sub(b.position,focus),zoom);
+        if (std::abs(offset.x) > 1.1f*aspect || std::abs(offset.y) > 1.1f) continue;
+        const Vec r = sub(b.position,c.position);
+        const float gap = 6.f*b.core.radius+c.core.radius;
+        if (dot(r,c.velocity) > 0.f) {
+            const float cross = r.x*c.velocity.y-r.y*c.velocity.x;
+            const float sine = std::abs(cross)/std::sqrt(norm2(r)*norm2(c.velocity));
+            score = std::min(score,sine/minSine);
+        }
+        const float closest = dot(r,sub(c.velocity,b.velocity)) > 0.f
+            ? pairPeriapsis(c,b,attraction) : std::sqrt(norm2(r));
+        score = std::min(score,closest/gap);
+    }
+    return score;
+}
+
+// Draw a heading first, then slide its line across the projected width of
+// the viewport. Interior target points would overrepresent central crossings.
+static void wideEntry(Comet& c, std::span<const Comet> bodies, uint32_t key, unsigned target,
+                      Vec focus, float zoom, float aspect) {
+    const float base = std::sqrt(norm2(c.velocity));
+    const float fraction = arrivalSpeed(unit(key+8));
+    const float minSine = .12f+.30f*unit(key+9);
+    const Vec extent{aspect/zoom,1.f/zoom};
+    const float chord = (.25f+.55f*unit(key+22))*std::min(extent.x,extent.y);
+    float best = -1.f;
+    Vec bestStart{}, bestVelocity{};
+    for (unsigned i = 0; i < 16; ++i) {
+        const float angle = DirectX::XM_2PI*unit(key+30+2*i);
+        const Vec dir{std::cos(angle),std::sin(angle)};
+        const Vec normal{-dir.y,dir.x};
+        const float width = std::abs(normal.x)*extent.x+std::abs(normal.y)*extent.y;
+        const float u = 2.f*unit(key+31+2*i)-1.f;
+        const Vec offset = mul(normal,width*.92f*u*(1.5f-.5f*std::abs(u)));
+        // Backtrack to the first intersection with the padded view.
+        const auto enter = [](float p, float v, float half) {
+            return v == 0.f ? -INFINITY : (-std::copysign(1.06f*half,v)-p)/v;
+        };
+        const float t = std::max(enter(offset.x,dir.x,extent.x),enter(offset.y,dir.y,extent.y));
+        c.position = add(focus,add(offset,mul(dir,t)));
+        c.velocity = dir;
+        if (i != 15 && !headingIntoView(c,focus,zoom,aspect,chord)) continue;
+        const auto field = fieldAt(c,bodies,target);
+        const float speed = raySpeed(dir,field.drift,fraction*std::sqrt(field.escape2));
+        c.velocity = mul(dir,speed > 0.f ? speed : base);
+        float score = holeClearance(c,bodies,gravity*(3.f/target),focus,zoom,aspect,minSine);
+        if (speed <= 0.f) score *= .75f;
+        if (score > best) {
+            bestStart = c.position;
+            bestVelocity = c.velocity;
+            best = score;
+        }
+        if (best >= 1.f || field.escape2 <= 0.f) break;
+    }
+    c.position = c.trail[0] = bestStart;
+    c.velocity = bestVelocity;
+}
+
 // A parabolic flyby has zero outgoing speed at infinity in the two-body
 // approximation. Its net impulse on the hole points along the relative entry
 // velocity. Prefer a braking impulse and keep well outside the tidal radius.
@@ -191,7 +256,12 @@ void Scene::chooseEntry(Comet& c, float aspect, std::span<const Comet> existing,
             if (std::abs(offset.x)*zoom > aspect || std::abs(offset.y)*zoom > 1.f) break;
             if (!leaving(offset.x,drift.x,aspect/zoom) && !leaving(offset.y,drift.y,1.f/zoom)) break;
             const Vec start = c.position, velocity = c.velocity;
-            if (brakingPass(c,hole,existing,drift,gravity*(3.f/targetCount),focus,zoom,aspect,local,key)) return;
+            const float attraction = gravity*(3.f/targetCount);
+            if (brakingPass(c,hole,existing,drift,attraction,focus,zoom,aspect,local,key)) {
+                if (targetCount <= 5 || holeClearance(c,existing,attraction,focus,zoom,aspect,.18f) >= 1.f)
+                    return;
+                c.trail[0] = start;
+            }
             c.position = start;
             c.velocity = velocity;
             break;
@@ -199,6 +269,10 @@ void Scene::chooseEntry(Comet& c, float aspect, std::span<const Comet> existing,
     }
     if (local) {
         localEntry(c,existing,key,targetCount,focus,zoom,aspect,preferredLaunchGap);
+        return;
+    }
+    if (targetCount > 5) {
+        wideEntry(c,existing,key,targetCount,focus,zoom,aspect);
         return;
     }
     const auto field = fieldAt(c,existing,targetCount);

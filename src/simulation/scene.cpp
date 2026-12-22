@@ -521,7 +521,7 @@ void Scene::advance(double seconds, float aspect, const Effects& effects, float 
     if (!storage.front().count) initializeComets(aspect,pull/dt,seed);
     while (ticks < target) {
         // Symplectic Euler: update all velocities before moving any body.
-        if (refillAt && ticks >= refillAt) {
+        if (refillAt && ticks >= refillAt && departureFade == 0.f && !groupLeaving(aspect)) {
             if (cometCount < targetCount) {
                 launchIncoming(storage[cometCount],aspect,activeComets());
                 ++cometCount;
@@ -621,6 +621,38 @@ void Scene::restartFireworks() {
         order[i] = i;
         std::swap(order[i],order[mix(seed+12000+i)%(i+1)]);
     }
+}
+
+bool Scene::groupLeaving(float aspect) const {
+    if (targetCount > 5) return false;
+    // Test heads independently of lingering trails and merger vacancies.
+    for (unsigned i = 0; i < cometCount; ++i) {
+        const auto& c = storage[i];
+        const float x = (c.position.x-focus.x)*zoom/aspect;
+        const float y = (c.position.y-focus.y)*zoom;
+        const float edge = std::max(std::abs(x),std::abs(y));
+        if (edge < .90f) return false;
+        if (edge > 1.f) continue;
+        // A visible tracked hole or an inward pass can still keep the group in view.
+        if (trackingRate > 0.f && c.core.id == trackedHole) return false;
+        const float vx = c.velocity.x - (trackingRate > 0.f ? panVelocity.x/trackingRate : 0.f);
+        const float vy = c.velocity.y - (trackingRate > 0.f ? panVelocity.y/trackingRate : 0.f);
+        if ((std::abs(x) > std::abs(y) ? x*vx : y*vy) <= 0.f) return false;
+    }
+    return true;
+}
+
+void Scene::restartGroup(float aspect) {
+    // Keep the camera, simulation clock and other effects running.
+    cometCount = std::min(targetCount,defaultComets);
+    cameraAnchor = challenger = trackedHole = 0;
+    groupDelay = departureFade = 0.f;
+    debris = {};
+    echoes = {};
+    nextEcho = 0;
+    const uint32_t layoutSeed = seed ^ mix(++generation);
+    initializeComets(aspect,gravity*(3.f/targetCount),layoutSeed);
+    refillAt = cometCount < targetCount ? ticks+150+mix(layoutSeed)%91 : 0;
 }
 
 void Scene::drawComets(Frame& f, float aspect, float brightness, float colorPhase) {
@@ -744,6 +776,8 @@ void Scene::drawComets(Frame& f, float aspect, float brightness, float colorPhas
     if (f.lensCount > 1)
         std::sort(f.lenses.begin(),f.lenses.begin()+f.lensCount,
                   [](const Lens& a, const Lens& b) { return a.id < b.id; });
+    // Wait for either a group restart or a return before replacing individual bodies.
+    if (departureFade > 0.f || (targetCount <= 5 && !accounted)) return;
     // Drop all departures before selecting a new group's position and momentum.
     // Preserve vacancies from mergers on their separate refill clock.
     if (small) {
@@ -751,11 +785,6 @@ void Scene::drawComets(Frame& f, float aspect, float brightness, float colorPhas
         for (unsigned i = before; i-- > 0;) {
             if (!retire[i]) continue;
             if (i != --cometCount) storage[i] = storage[cometCount];
-        }
-        if (!cometCount) {
-            cometCount = targetCount;
-            refillAt = 0;
-            initializeComets(aspect,gravity*(3.f/targetCount),mix(seed+generation++));
         }
         while (cometCount < before) {
             launchIncoming(storage[cometCount],aspect,activeComets());
@@ -809,6 +838,7 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
         auroraTracking = 0.f;
     }
     if (targetCount != requested) {
+        departureFade = 0.f;
         if (std::min(targetCount,requested) <= 2) bodies.restart = true;
         targetCount = requested;
         if (bodies.enabled && !bodies.restart) {
@@ -826,6 +856,7 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
         }
     }
     if (bodies.enabled && bodies.restart) {
+        departureFade = 0.f;
         ticks = turnStartTick = generation = 0;
         nextId = cameraAnchor = challenger = trackedHole = 0;
         refillAt = 0;
@@ -860,8 +891,11 @@ void Scene::sample(Frame& f, float aspect, Effects& effects, float brightness,
     }
     updateCamera(aspect,effects,float(dt));
     if (bodies.enabled) {
+        const float step = float(dt)/.35f;
+        departureFade = std::clamp(departureFade+(groupLeaving(aspect) ? step : -step),0.f,1.f);
+        if (departureFade >= 1.f) restartGroup(aspect);
         const float colorPhase = float(std::fmod(bodies.colorTime,540.)/540.);
-        drawComets(f,aspect,brightness*bodies.gain,colorPhase);
+        drawComets(f,aspect,brightness*bodies.gain*(1.f-fade(departureFade)),colorPhase);
     }
     f.trailSamples = f.particles;
 
