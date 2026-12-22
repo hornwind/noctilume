@@ -7,6 +7,8 @@
 
 namespace scene {
 float potentialKernel(DirectX::XMFLOAT2 a, DirectX::XMFLOAT2 b);
+constexpr float gravity = .024f;
+constexpr float minMass = .60f, maxMass = 3.25f;
 struct Vertex {
     DirectX::XMFLOAT2 position;
     float altitude;
@@ -44,10 +46,21 @@ struct Comet {
     std::array<DirectX::XMFLOAT2, segments + 1> trail;
     std::array<float, segments + 1> fadeStep;
     unsigned head{}, count{};
-    bool turning{}, tracked{}, covered{};
-    uint64_t reserveAt{}, escapeAt{};
+    bool turning{}, tracked{}, covered{}, incoming{};
+    uint64_t reserveAt{}, escapeAt{}, recheckAt{};
+    uint64_t stableSince{};
+    uint32_t neighborhood{}, disruptions{};
+    float typicalRadius{};
     Remnant core{};
 };
+struct ExternalField {
+    DirectX::XMFLOAT2 drift{};
+    float escape2{};
+};
+ExternalField fieldAt(const Comet& c, std::span<const Comet> bodies, unsigned target);
+float pairPeriapsis(const Comet& a, const Comet& b, float attraction);
+bool headingIntoView(const Comet& c, DirectX::XMFLOAT2 focus, float zoom, float aspect,
+                     float minChord = 0.f);
 struct Debris {
     DirectX::XMFLOAT2 position, velocity;
     float mass{}, hue{}, spin{};
@@ -57,6 +70,9 @@ struct Debris {
     float energyRatio{};
     std::array<DirectX::XMFLOAT2,fragmentHistory> path{};
     unsigned head{}, count{};
+    // Display only. The integrator always uses position and velocity above.
+    DirectX::XMFLOAT2 previousRadius{}, displayOffset{};
+    float phaseOffset{};
 };
 constexpr int curtainSegments = 320;
 constexpr int maxCurtains = 10, starCopies = 4; // Four sky patches plus the fixed pair during a crossfade.
@@ -107,7 +123,8 @@ struct Effect {
 };
 
 struct Effects {
-    Effect comets, stars, aurora, fireworks;
+    static constexpr int defaultCometSpeed = 1;
+    Effect comets{.speed = defaultCometSpeed}, stars, aurora, fireworks;
     unsigned cometCount = defaultComets;
     bool blackHoles = true;
     static constexpr int maxCollapseStep = 4;
@@ -164,11 +181,14 @@ class Scene {
     void drawComets(Frame& frame, float aspect, float brightness, float colorPhase);
     void advance(double seconds, float aspect, const Effects& effects);
     void encounters(float dt, float gravity, float aspect, bool firstStep);
-    void evolveRemnants(const Effects& effects);
+    void evolveRemnants(const Effects& effects, float rotationStep);
     uint64_t turnStartTick{};
     void restartFireworks();
     void restartStars();
+    void initializeComets(float aspect, float attraction);
+    void sampleNeighborhoods();
     void launch(Comet& body, float angle, float aspect, uint32_t key, float tangentOffset);
+    void chooseEntry(Comet& body, float aspect, std::span<const Comet> existing, uint32_t key);
     void launchIncoming(Comet& body, float aspect, std::span<const Comet> existing);
     std::array<Burst, scheduledCapacity> scheduled{};
     unsigned nextSlot{};

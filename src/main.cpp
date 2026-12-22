@@ -97,7 +97,8 @@ void resetControls() {
     for (auto key : {'C','S','A','F'}) {
         auto& effect = *effectFor(key);
         effect.setEnabled(true);
-        effect.exposure = effect.speed = 0;
+        effect.exposure = 0;
+        effect.speed = key == 'C' ? scene::Effects::defaultCometSpeed : 0;
     }
 }
 

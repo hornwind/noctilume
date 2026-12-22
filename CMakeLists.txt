@@ -6,7 +6,8 @@ endif()
 
 find_program(FXC fxc HINTS "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64" REQUIRED)
 add_executable(Noctilume WIN32 src/main.cpp src/renderer/renderer.cpp
-    src/simulation/scene.cpp src/simulation/encounters.cpp src/simulation/sky.cpp src/simulation/fireworks.cpp)
+    src/simulation/scene.cpp src/simulation/initial.cpp src/simulation/arrivals.cpp
+    src/simulation/encounters.cpp src/simulation/sky.cpp src/simulation/fireworks.cpp)
 foreach(stage IN ITEMS vs particle ps aurora nebula nucleus nucleusps lens lensps)
     set(profile vs_5_0)
     if(stage STREQUAL "ps" OR stage STREQUAL "aurora" OR stage STREQUAL "nebula" OR stage STREQUAL "nucleusps" OR stage STREQUAL "lensps")

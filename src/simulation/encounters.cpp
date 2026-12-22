@@ -147,6 +147,7 @@ bool Scene::disrupt(const Comet& host, Comet& donor, Vec axis, float d, float g)
     n -= n%2;
     if (!n) return false;
 
+    ++donor.disruptions;
     const float loose = donor.mass*lost;
     const float mass = loose/n;
     const Vec tangent = mul(Vec{-axis.y,axis.x},std::copysign(1.f,h));
@@ -278,7 +279,7 @@ void Scene::leaveTrail(const Comet& c) {
         echo.path[j] = c.trail[(c.head+segments+1-j)%(segments+1)];
 }
 
-void Scene::evolveRemnants(const Effects& effects) {
+void Scene::evolveRemnants(const Effects& effects, float rotationStep) {
     const float threshold = effects.collapseMass();
     for (auto& c : activeComets()) {
         auto& r = c.core;
@@ -303,7 +304,8 @@ void Scene::evolveRemnants(const Effects& effects) {
         r.exposure *= .86f;
         if (!r.hole || r.opacity < 1.f) {
             const float rate = r.spin/(.4f*c.mass*r.radius*r.radius);
-            r.phase = std::remainder(r.phase+.012f*std::clamp(rate,-4.f,4.f),DirectX::XM_2PI);
+            // The nucleus and its decorative debris ring share this visual phase.
+            r.phase = std::remainder(r.phase+.012f*rotationStep*std::clamp(rate,-4.f,4.f),DirectX::XM_2PI);
         }
         if (r.hole || r.opacity > 0.f) {
             // Fixed comet ticks. Drain the reservoir and let stored heat fade
