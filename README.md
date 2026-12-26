@@ -173,6 +173,38 @@ build\Noctilume.exe
 
 CMake compiles the HLSL shaders with FXC and embeds them in `build\Noctilume.exe`.
 
+### Adding another animation
+
+The static `ambient_runtime` library owns the Win32 event loop, display selection,
+frame pacing and D3D11 presentation. Each executable supplies its own simulation,
+controls, renderer and shaders. For example, a future application could register
+its sources in `CMakeLists.txt` as follows.
+
+```cmake
+add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp)
+embed_shaders(Waves shaders/waves.hlsl vs_5_0 surface)
+embed_shaders(Waves shaders/waves.hlsl ps_5_0 shade)
+```
+
+The two FXC entry points are `surfaceMain` and `shadeMain`. The renderer includes
+`<waves_surface.h>` and `<waves_shade.h>` from the target's private shader directory.
+After configuring, build just that executable with `cmake --build build --target Waves`.
+
+1. Implement [runtime::Application](src/runtime/application.h) and call
+   `runtime::run(instance, app, L"Waves", help)` from `wWinMain`. The runtime handles
+   help, windowed mode, seed and black benchmarking before passing extra options to the app.
+2. In `initialize()`, construct an app-owned [Graphics](src/runtime/graphics.h)
+   subclass and return it by reference. Allocate shared drawing resources here.
+3. In `createView(seed)`, return a new `runtime::View` with independent simulation
+   state for that display. Deselecting a display destroys its view.
+4. Update shared values once in `beginFrame(dt)`. The runtime clears and binds
+   each surface, calls `View::draw` serially with the display aspect ratio and
+   elapsed seconds, then presents. Views can share scratch buffers. Keep drawing
+   allocation-free and handle zero elapsed time after a pause.
+5. Return true from `idle()` when the animation is disabled. The runtime presents
+   black once and waits for input. Use `runtime::syncViews()` to propagate changes
+   from input handlers to each view's `syncControls()`.
+
 ## Releases
 
 Add a nonempty `## [X.Y.Z] - YYYY-MM-DD` section to [CHANGELOG.md](CHANGELOG.md)
@@ -185,13 +217,15 @@ The matching changelog section becomes the release description.
 
 | Location | Responsibility |
 | --- | --- |
-| `src/main.cpp` | Window, input, timing and application lifecycle |
+| `src/runtime/application.cpp` | Windows, input dispatch, display selection and frame pacing |
+| `src/runtime/graphics.cpp` | D3D11 device, swap chains, render targets and presentation |
+| `src/main.cpp` | Noctilume controls, per-display scenes and diagnostics |
 | `src/simulation/scene.cpp` | Gravity, camera, comet population and event scheduling |
 | `src/simulation/sky.cpp` | Stars, nebulae and drifting auroras |
 | `src/simulation/fireworks.cpp` | Firework shapes and trajectories |
 | `src/simulation/math.h` | Shared random and color helpers |
 | `src/simulation/scene.h` | Scene state and fixed frame buffers |
-| `src/renderer/` | D3D11 device, per-window swap chains and drawing |
+| `src/renderer/` | Noctilume shaders, batches and drawing |
 | `shaders/glow.hlsl` | Light, aurora and nebula shading |
 
 The CPU samples the scene into fixed arrays. D3D11 draws curves and instanced glows with maximum and screen blending. The render loop targets 30 FPS, waits for frame deadlines and DXGI back pressure, and caps each render surface at 1920 × 1080. Rendering pauses when the window is minimized, the session is locked or the display turns off.

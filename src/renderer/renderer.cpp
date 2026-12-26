@@ -1,5 +1,4 @@
 #include "renderer.h"
-#include <dxcore.h>
 #include <algorithm>
 #include <glow_vs.h>
 #include <glow_particle.h>
@@ -14,58 +13,6 @@
 #include <cmath>
 
 Renderer::Renderer() {
-    Ptr<IDXCoreAdapterFactory> core;
-    check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), L"Create DXGI factory");
-    check(DXCoreCreateAdapterFactory(IID_PPV_ARGS(&core)), L"Create DXCore factory");
-    const auto tryDevice = [this](IDXGIAdapter1* adapter, const DXGI_ADAPTER_DESC1& desc) {
-        constexpr D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-        if (FAILED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-            D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION,
-            &device, nullptr, &context))) return false;
-        OutputDebugStringW(desc.Description);
-        OutputDebugStringW(L"\n");
-        return true;
-    };
-    Ptr<IDXGIAdapter1> discrete;
-    DXGI_ADAPTER_DESC1 discreteDesc{};
-    UINT hardwareCount = 0;
-    bool inventoryComplete = true;
-    for (UINT i = 0;; ++i) {
-        Ptr<IDXGIAdapter1> adapter;
-        const auto hr = factory->EnumAdapterByGpuPreference(i,
-            DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&adapter));
-        if (hr == DXGI_ERROR_NOT_FOUND) break;
-        check(hr, L"Enumerate graphics adapters");
-        DXGI_ADAPTER_DESC1 desc{};
-        if (FAILED(adapter->GetDesc1(&desc))) {
-            inventoryComplete = false;
-            continue;
-        }
-        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-        // Count before filtering so an unverified second GPU blocks discrete use.
-        ++hardwareCount;
-        Ptr<IDXCoreAdapter> candidate;
-        bool hardware = false, integrated = false;
-        LUID id{};
-        if (FAILED(core->GetAdapterByLuid(desc.AdapterLuid, IID_PPV_ARGS(&candidate))) ||
-            FAILED(candidate->GetProperty(DXCoreAdapterProperty::IsHardware, &hardware)) ||
-            FAILED(candidate->GetProperty(DXCoreAdapterProperty::IsIntegrated, &integrated)) ||
-            FAILED(candidate->GetProperty(DXCoreAdapterProperty::InstanceLuid, &id)) ||
-            !hardware || id.LowPart != desc.AdapterLuid.LowPart ||
-            id.HighPart != desc.AdapterLuid.HighPart) continue;
-        if (integrated) {
-            if ((desc.VendorId == 0x8086 || desc.VendorId == 0x1002) &&
-                tryDevice(adapter.Get(), desc)) break;
-        } else if (hardwareCount == 1) {
-            discrete = adapter;
-            discreteDesc = desc;
-        }
-    }
-    if (!device && inventoryComplete && hardwareCount == 1 && discrete)
-        tryDevice(discrete.Get(), discreteDesc);
-    if (!device) throw Failure{DXGI_ERROR_UNSUPPORTED,
-        L"D3D11 requires a verified Intel or AMD integrated GPU or a sole discrete GPU"};
-
     D3D11_RASTERIZER_DESC rs{};
     rs.FillMode = D3D11_FILL_SOLID;
     rs.CullMode = D3D11_CULL_NONE;
@@ -130,22 +77,6 @@ Renderer::Renderer() {
     setup(lights,glow_particle,sizeof glow_particle,sizeof(scene::Frame::lights),true);
 }
 
-void Renderer::attach(Surface& surface, HWND window) {
-    DXGI_SWAP_CHAIN_DESC1 desc{};
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 2;
-    desc.Scaling = DXGI_SCALING_STRETCH;
-    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    Ptr<IDXGISwapChain1> base;
-    check(factory->CreateSwapChainForHwnd(device.Get(),window,&desc,nullptr,nullptr,&base), L"Create swap chain");
-    check(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), L"Disable exclusive fullscreen");
-    check(base.As(&surface.chain), L"Access swap chain");
-    check(surface.chain->SetMaximumFrameLatency(1), L"Set frame latency");
-}
-
 void Renderer::setup(Batch& b, const void* code, size_t length, UINT bytes, bool instanced) {
     check(device->CreateVertexShader(code,length,nullptr,&b.shader), L"Create vertex shader");
     const auto type = instanced ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
@@ -165,23 +96,6 @@ void Renderer::setup(Batch& b, const void* code, size_t length, UINT bytes, bool
     check(device->CreateBuffer(&desc,nullptr,&b.buffer), L"Allocate geometry");
 }
 
-void Renderer::resize(Surface& surface, UINT width, UINT height) {
-    const double scale = std::min({1.,1920./width,1080./height});
-    width = std::max(1u,UINT(width*scale + .5));
-    height = std::max(1u,UINT(height*scale + .5));
-    context->OMSetRenderTargets(0,nullptr,nullptr);
-    surface.target.Reset();
-    surface.back.Reset();
-    check(surface.chain->ResizeBuffers(0,width,height,DXGI_FORMAT_UNKNOWN,
-        DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT), L"Resize swap chain");
-    check(surface.chain->GetBuffer(0,IID_PPV_ARGS(&surface.back)), L"Access back buffer");
-    D3D11_RENDER_TARGET_VIEW_DESC view{};
-    view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-    view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-    check(device->CreateRenderTargetView(surface.back.Get(),&view,&surface.target), L"Create sRGB view");
-    surface.viewport = {0,0,float(width),float(height),0,1};
-}
-
 void Renderer::upload(Batch& b, const void* data, UINT stride, UINT count) {
     D3D11_MAPPED_SUBRESOURCE mapped{};
     check(context->Map(b.buffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped), L"Stream geometry");
@@ -193,48 +107,42 @@ void Renderer::upload(Batch& b, const void* data, UINT stride, UINT count) {
     context->VSSetShader(b.shader.Get(),nullptr,0);
 }
 
-void Renderer::draw(Surface& surface, const scene::Frame* frame) {
-    constexpr float black[] = {0,0,0,1};
-    context->ClearRenderTargetView(surface.target.Get(),black);
-    if (frame) {
-        context->OMSetRenderTargets(1,surface.target.GetAddressOf(),nullptr);
+void Renderer::draw(Surface& surface, const scene::Frame& frame) {
+    context->OMSetBlendState(blend.Get(),nullptr,~0u);
+    context->RSSetState(raster.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    if (frame.vertices) {
+        upload(curves,frame.curves.data(),sizeof(scene::Vertex),frame.vertices);
+        context->PSSetShader(aurora.Get(),nullptr,0);
+        context->Draw(frame.vertices,0);
+    }
+    if (frame.nucleusCount) {
+        upload(nuclei,frame.nuclei.data(),sizeof(scene::Nucleus),frame.nucleusCount);
+        context->PSSetShader(nucleusPixel.Get(),nullptr,0);
+        context->OMSetBlendState(trailBlend.Get(),nullptr,~0u);
+        context->DrawInstanced(4,frame.nucleusCount,0,0);
         context->OMSetBlendState(blend.Get(),nullptr,~0u);
-        context->RSSetState(raster.Get());
-        context->RSSetViewports(1,&surface.viewport);
-        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        if (frame->vertices) {
-            upload(curves,frame->curves.data(),sizeof(scene::Vertex),frame->vertices);
-            context->PSSetShader(aurora.Get(),nullptr,0);
-            context->Draw(frame->vertices,0);
-        }
-        if (frame->nucleusCount) {
-            upload(nuclei,frame->nuclei.data(),sizeof(scene::Nucleus),frame->nucleusCount);
-            context->PSSetShader(nucleusPixel.Get(),nullptr,0);
+    }
+    if (frame.particles) {
+        context->PSSetShader(glow.Get(),nullptr,0);
+        upload(lights,frame.lights.data(),sizeof(scene::Particle),frame.particles);
+        if (frame.trailSamples) {
             context->OMSetBlendState(trailBlend.Get(),nullptr,~0u);
-            context->DrawInstanced(4,frame->nucleusCount,0,0);
-            context->OMSetBlendState(blend.Get(),nullptr,~0u);
+            context->DrawInstanced(4,frame.trailSamples,0,0);
         }
-        if (frame->particles) {
+        const UINT points = frame.particles - frame.nebulae;
+        if (frame.nebulae) {
+            context->OMSetBlendState(trailBlend.Get(),nullptr,~0u);
+            context->PSSetShader(nebula.Get(),nullptr,0);
+            context->DrawInstanced(4,frame.nebulae,0,points);
             context->PSSetShader(glow.Get(),nullptr,0);
-            upload(lights,frame->lights.data(),sizeof(scene::Particle),frame->particles);
-            if (frame->trailSamples) {
-                context->OMSetBlendState(trailBlend.Get(),nullptr,~0u);
-                context->DrawInstanced(4,frame->trailSamples,0,0);
-            }
-            const UINT points = frame->particles - frame->nebulae;
-            if (frame->nebulae) {
-                context->OMSetBlendState(trailBlend.Get(),nullptr,~0u);
-                context->PSSetShader(nebula.Get(),nullptr,0);
-                context->DrawInstanced(4,frame->nebulae,0,points);
-                context->PSSetShader(glow.Get(),nullptr,0);
-            }
-            if (points > frame->trailSamples) {
-                context->OMSetBlendState(blend.Get(),nullptr,~0u);
-                context->DrawInstanced(4,points-frame->trailSamples,0,frame->trailSamples);
-            }
+        }
+        if (points > frame.trailSamples) {
+            context->OMSetBlendState(blend.Get(),nullptr,~0u);
+            context->DrawInstanced(4,points-frame.trailSamples,0,frame.trailSamples);
         }
     }
-    if (frame && frame->lensCount) {
+    if (frame.lensCount) {
         // Copy disjoint crops together. Split overlapping crops while the
         // draw budget allows so a later lens can see the preceding one.
         struct alignas(16) LensRecord {
@@ -246,16 +154,16 @@ void Renderer::draw(Surface& surface, const scene::Frame* frame) {
         LensRecord records[capacity]{};
         D3D11_BOX boxes[capacity]{};
         unsigned count = 0, batches = 0;
-        const int width = int(surface.viewport.Width), height = int(surface.viewport.Height);
+        const int width = int(surface.bounds().Width), height = int(surface.bounds().Height);
         const auto flush = [&]() {
             if (!count) return;
             context->OMSetRenderTargets(0,nullptr,nullptr);
             for (unsigned j = 0; j < count; ++j) {
                 context->CopySubresourceRegion(lensTexture.Get(),0,(j%5)*128,(j/5)*128,0,
-                                               surface.back.Get(),0,&boxes[j]);
+                                               surface.backBuffer(),0,&boxes[j]);
             }
             context->UpdateSubresource(lensConstants.Get(),0,nullptr,records,0,0);
-            context->OMSetRenderTargets(1,surface.target.GetAddressOf(),nullptr);
+            surface.bindTarget(context.Get());
             context->OMSetBlendState(lensBlend.Get(),nullptr,~0u);
             context->IASetInputLayout(nullptr);
             context->VSSetShader(lensVertex.Get(),nullptr,0);
@@ -270,8 +178,8 @@ void Renderer::draw(Surface& surface, const scene::Frame* frame) {
             count = 0;
             ++batches;
         };
-        for (unsigned i = 0; i < frame->lensCount; ++i) {
-            const auto& lens = frame->lenses[i];
+        for (unsigned i = 0; i < frame.lensCount; ++i) {
+            const auto& lens = frame.lenses[i];
             const float radius = std::min(lens.radius * height * .5f,14.75f);
             if (!(radius > 1.f && lens.opacity > 0.f)) continue;
             const float cx = (lens.center.x + 1.f) * width * .5f;
@@ -293,7 +201,7 @@ void Renderer::draw(Surface& surface, const scene::Frame* frame) {
             // When the budget is tight, overlapping instances share the crop
             // snapshot and their alpha blending preserves frame order.
             if (overlap && batches < 4 &&
-                frame->lensCount - i <= capacity * (4 - batches)) flush();
+                frame.lensCount - i <= capacity * (4 - batches)) flush();
             const unsigned tileX = (count%5)*128, tileY = (count/5)*128;
             records[count] = {{cx,cy,radius,lens.opacity},
                               {lens.heat,lens.phase,lens.direction,lens.gain},
@@ -305,5 +213,4 @@ void Renderer::draw(Surface& surface, const scene::Frame* frame) {
         }
         flush();
     }
-    check(surface.chain->Present(1,0), L"Present frame");
 }

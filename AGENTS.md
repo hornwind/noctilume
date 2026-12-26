@@ -14,16 +14,17 @@ controls, CLI and build prerequisites. Update it when user-facing behavior chang
 
 | Task | Start here |
 | --- | --- |
-| CLI, keys, defaults | `src/main.cpp` → `options`, `procedure`, `adjust`, `resetControls`, `syncControls` |
-| Displays, pause, pacing | `src/main.cpp` → `selectScreens`, `updateLayout`, `run` |
+| CLI, keys, defaults | `src/runtime/application.cpp` → `options`, `procedure`. `src/main.cpp` → `Noctilume::input`, `adjust`, `resetControls`, `syncControls` |
+| Displays, pause, pacing | `src/runtime/application.cpp` → `selectScreens`, `updateLayout`, `frameLoop` |
 | Comets, gravity, camera | `src/simulation/scene.cpp` → `Scene::advance`, `BarnesHut`, `Scene::reframe`, `drawComet` |
 | Effect clocks, stars, aurora | Same file → `Effect::update`, `Scene::sample`, `drawStars`, `curtain` |
 | Fireworks | `scene.cpp` schedules launches, `src/simulation/fireworks.cpp` → `firework` builds trajectories |
 | Capacity, data layout, color | `src/simulation/scene.h` → `Frame`, `Vertex`, `Particle`, pool limits. Shared math and RNG in `math.h` beside it |
-| Device, surfaces, batches | `src/renderer/renderer.cpp` → `Renderer::attach`, `setup`, `resize`, `upload`, `draw`. Ownership in `renderer.h` |
+| Device, surfaces | `src/runtime/graphics.cpp` → `Graphics::attach`, `resize`, `begin`, `present` |
+| Batches | `src/renderer/renderer.cpp` → `Renderer::setup`, `upload`, `draw`. Ownership in `renderer.h` |
 | Shading | `shaders/glow.hlsl` → `psMain`, `auroraMain`, `nebulaMain`. FXC entry points and embedded headers in `CMakeLists.txt` |
 
-Trace one frame through `run` → per-display `Scene::sample` → fixed `Frame` →
+Trace one frame through `frameLoop` → `NoctilumeView::draw` → per-display `Scene::sample` → fixed `Frame` →
 `Renderer::draw`. When changing a batch, check its worst-case count, CPU stride,
 D3D input layout, instance offsets and HLSL semantics together. Account for all
 active displays when estimating total work and memory.
