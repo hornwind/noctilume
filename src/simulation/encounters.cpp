@@ -114,8 +114,9 @@ bool Scene::disrupt(const Comet& host, Comet& donor, Vec axis, float d, float g)
     donor.core.tidalHost = host.core.id;
     donor.core.exposure = 0.f;
     if (dot(axis,v) >= 0.f || donor.mass < .06f) return false;
-    std::array<Debris*,44> slots;
-    const unsigned wanted = full ? 44u : 8u+2u*unsigned(10.f*lost);
+    std::array<Debris*,64> slots;
+    const unsigned lightBudget = full ? 44u : 8u+2u*unsigned(10.f*lost);
+    const unsigned wanted = full ? unsigned(slots.size()) : lightBudget+2u*(lightBudget/4u);
     unsigned n = 0;
     for (auto& p : debris) {
         if (p.mass) continue;
@@ -169,6 +170,7 @@ bool Scene::disrupt(const Comet& host, Comet& donor, Vec axis, float d, float g)
         auto& p = *slots[j];
         p = {add(donor.position,offset),add(donor.velocity,kick),dm,donor.hue,
              donor.core.spin*(dm/donor.mass),host.core.id,0,Debris::Kind::Stream};
+        p.lightScale = std::min(1.f,float(lightBudget)/n);
         moment = add(moment,mul(offset,dm));
         momentum = add(momentum,mul(kick,dm));
         orbital += dm*cross(offset,kick);
@@ -189,7 +191,7 @@ bool Scene::disrupt(const Comet& host, Comet& donor, Vec axis, float d, float g)
 }
 
 void Scene::scatter(Comet& host, const Comet& donor, Vec axis, float g) {
-    std::array<Debris*,18> slots;
+    std::array<Debris*,24> slots;
     unsigned n = 0;
     for (auto& p : debris) {
         if (p.mass) continue;
@@ -228,6 +230,7 @@ void Scene::scatter(Comet& host, const Comet& donor, Vec axis, float g) {
         const float mass = loose/n;
         auto& p = *slots[j];
         p = {offset,relative,mass,donor.hue,0.f,host.core.id,0,Debris::Kind::Rock};
+        p.lightScale = std::min(1.f,18.f/n);
         moment = add(moment,mul(offset,mass));
         momentum = add(momentum,mul(relative,mass));
         orbital += mass*cross(offset,relative);
@@ -249,10 +252,16 @@ void Scene::clusterDebris(float g) {
     // Keep satellite motion entirely in the particle integrator. A source
     // ID identifies related fragments, never an orbit constraint.
     using Kind = Debris::Kind;
-    for (auto& a : debris) {
-        if (!a.mass || a.kind != Kind::Rock || a.age < 5) continue;
-        for (auto& b : debris) {
-            if (&a == &b || !b.mass || b.kind != Kind::Rock || b.source != a.source || b.age < 5) continue;
+    std::array<Debris*,maxDebris> rocks;
+    unsigned count = 0;
+    for (auto& p : debris)
+        if (p.mass && p.kind == Kind::Rock && p.age >= 5) rocks[count++] = &p;
+    for (unsigned i = 0; i < count; ++i) {
+        auto& a = *rocks[i];
+        if (!a.mass) continue;
+        for (unsigned j = i+1; j < count; ++j) {
+            auto& b = *rocks[j];
+            if (!b.mass || b.source != a.source) continue;
             const Vec r = sub(b.position,a.position), v = sub(b.velocity,a.velocity);
             const float m = a.mass+b.mass;
             if (norm2(r) > .016f*.016f || norm2(v) > 2.f*g*m/.016f) continue;
@@ -271,22 +280,34 @@ void Scene::leaveTrail(const Comet& c) {
     if (c.count < 2 || c.core.hole) return;
     auto& echo = echoes[nextEcho++ % fadingTrails];
     echo.born = ticks;
-    echo.count = std::min({c.count,fadingSamples,trailBudget/cometCount});
+    echo.count = std::min({c.count,fadingSamples,trailBudget/bodyCount});
     echo.hue = c.hue;
     echo.width = .024f+.048f*std::clamp((c.mass-.60f)/2.65f,0.f,1.f);
     for (unsigned j = 0; j < echo.count; ++j)
         echo.path[j] = c.trail[(c.head+segments+1-j)%(segments+1)];
 }
 
-void Scene::evolveRemnants(const Effects& effects) {
+void Scene::evolveRemnants(const Effects& effects, float rotationStep) {
     const float threshold = effects.collapseMass();
-    for (auto& c : activeComets()) {
+    if (!effects.blackHoles && holeCount) {
+        // Returning nuclei already occupy storage. Let the surplus leave naturally.
+        drainingSurplus = bodyCount > targetCount;
+        holeCount = 0;
+        trackedHole = 0;
+        groupDelay = 0.f;
+    }
+    for (auto& c : activeBodies()) {
         auto& r = c.core;
         if (!effects.blackHoles) {
             r.hole = false;
             r.disk = 0.f; // Already counted in c.mass.
-        } else if (!r.hole && r.mergers >= 2 && c.mass >= threshold) {
+            r.tidalHost = 0;
+            r.exposure = 0.f;
+        } else if (!r.hole && holeCount < maxHoles && r.mergers >= 2 && c.mass >= threshold) {
             r.hole = true;
+            ++holeCount;
+            c.reserveAt = 0;
+            c.covered = false;
             r.disk = .08f*c.mass*r.heat;
             r.glow = std::max(r.glow,.5f*r.heat);
             r.azimuth = r.phase;
@@ -303,17 +324,86 @@ void Scene::evolveRemnants(const Effects& effects) {
         r.exposure *= .86f;
         if (!r.hole || r.opacity < 1.f) {
             const float rate = r.spin/(.4f*c.mass*r.radius*r.radius);
-            r.phase = std::remainder(r.phase+.012f*std::clamp(rate,-4.f,4.f),DirectX::XM_2PI);
+            // Wrap after two turns so the half-speed ring also completes a full turn.
+            r.phase = std::remainder(r.phase+.012f*rotationStep*std::clamp(rate,-4.f,4.f),2.f*DirectX::XM_2PI);
         }
         if (r.hole || r.opacity > 0.f) {
             // Fixed comet ticks. Drain the reservoir and let stored heat fade
             // independently, so multiple impacts can overlap smoothly.
-            const float inflow = r.disk*.0083f;
+            // Two steps reproduce the old unclipped reservoir and glow update.
+            // Inflow gain = 1.4 * (1 + sqrt(.9917)) / (sqrt(.9917) + sqrt(.994)).
+            const float inflow = r.disk*.00415865f;
             r.disk -= inflow;
-            r.glow = std::min(1.f,.994f*r.glow + 1.4f*inflow);
+            r.glow = std::min(1.f,.9969955f*r.glow + 1.402111f*inflow);
             r.azimuth = std::remainder(r.azimuth+std::copysign(.046f,r.spin),DirectX::XM_2PI);
             r.flow = std::remainder(r.flow+std::copysign(.022f,r.spin),DirectX::XM_2PI);
         }
+    }
+}
+
+void Scene::advanceDebris(float dt, float g, float aspect, bool firstStep, bool contacts) {
+    const float halfHeight = 1.f/zoom, halfWidth = aspect*halfHeight;
+    const auto visible = [&](Vec point) {
+        return std::abs(point.x-focus.x) <= halfWidth && std::abs(point.y-focus.y) <= halfHeight;
+    };
+    // Packets interact reciprocally with nuclei. A packet leaving the entire
+    // simulation volume exports its mass, just as a departing comet does.
+    for (auto& p : debris) {
+        if (!p.mass) continue;
+        if (firstStep) ++p.age;
+        bool returning = false;
+        for (auto& c : activeBodies()) {
+            const Vec delta = sub(c.position,p.position);
+            const float d2 = norm2(delta);
+            const float softened = std::max(d2,.045f*.045f);
+            const Vec impulse = mul(delta,g*dt/(softened*std::sqrt(softened)));
+            p.velocity = add(p.velocity,mul(impulse,c.mass));
+            c.velocity = sub(c.velocity,mul(impulse,p.mass));
+            if (p.source != c.core.id) continue;
+            if (p.kind == Debris::Kind::Stream) {
+                const float binding = g*c.mass*potentialKernel(c.position,p.position);
+                p.energyRatio = .5f*norm2(sub(p.velocity,c.velocity))/binding-1.f;
+                returning = p.energyRatio < 0.f;
+            }
+            // Only tightly bound debris mixes with the inner flow. Let
+            // marginal and escaping material finish its ballistic arc.
+            if (contacts && d2 < .32f*.32f && ((p.kind == Debris::Kind::Stream && p.energyRatio < -.16f) ||
+                (p.kind == Debris::Kind::Rock && p.age > 7))) {
+                // A bound stream around a hole loses momentum more gradually.
+                // Direct crossings of the capture radius still accrete immediately.
+                const float drag = p.kind == Debris::Kind::Rock ? .58f : c.core.hole ? .18f : .36f;
+                const Vec change = mul(sub(c.velocity,p.velocity),drag*dt);
+                p.velocity = add(p.velocity,change);
+                c.velocity = sub(c.velocity,mul(change,p.mass/c.mass));
+                c.core.spin += p.mass*cross(delta,change);
+            }
+        }
+        if (contacts) {
+            float earliest = dt;
+            Comet* receiver = nullptr;
+            // Give freshly stripped material time to separate. Satellites keep
+            // their ordinary collision radius even when crossing a comet's coma.
+            const bool collectible = p.age >= 8 && p.kind != Debris::Kind::Moon && visible(p.position);
+            for (auto& c : activeBodies()) {
+                if (c.core.id == p.source && p.kind == Debris::Kind::Dust && p.age < 4) continue;
+                float reach = c.core.radius;
+                if (collectible && !c.core.mergers && !c.core.hole && visible(c.position))
+                    reach *= 1.75f;
+                const float time = contactTime(sub(c.position,p.position),sub(c.velocity,p.velocity),reach,earliest);
+                if (time <= earliest) { earliest = time; receiver = &c; }
+            }
+            if (receiver) {
+                const float before = receiver->mass;
+                absorb(*receiver,p.position,p.velocity,p.mass,p.spin,p.hue,g);
+                if (!receiver->core.mergers)
+                    receiver->luminosity = std::min(1.4f,receiver->luminosity*std::sqrt(receiver->mass/before));
+                p.mass = 0.f;
+                continue;
+            }
+        }
+        p.position = add(p.position,mul(p.velocity,dt));
+        const Vec offset = sub(p.position,focus);
+        if (!returning && norm2(offset) > 400.f && dot(offset,p.velocity) > 0.f) p.mass = 0.f;
     }
 }
 
@@ -325,7 +415,7 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
     };
     // Each donor responds to its strongest tide. Eggleton gives a volume
     // radius for circular pairs, an instantaneous scale only for flybys.
-    for (auto& c : activeComets()) {
+    for (auto& c : activeBodies()) {
         auto& r = c.core;
         if (r.hole) {
             // Only gas beyond the Roche lobe can be drawn out of a disk.
@@ -335,7 +425,7 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
             const Comet* companion = nullptr;
             float strongest = 0.f;
             Vec axis{};
-            for (const auto& other : activeComets()) {
+            for (const auto& other : activeBodies()) {
                 if (!other.core.hole || &other == &c) continue;
                 const Vec delta = sub(other.position,c.position);
                 const float d = std::sqrt(norm2(delta));
@@ -367,7 +457,7 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
             // Rearm after leaving the disruption zone, never on a timer
             // while the same pericenter passage is still in progress.
             bool inside = false;
-            for (const auto& other : activeComets()) {
+            for (const auto& other : activeBodies()) {
                 if (other.core.id != r.tidalHost) continue;
                 const float exit = 1.04f*tidalRadius(other,c);
                 inside = norm2(sub(other.position,c.position)) <= exit*exit;
@@ -377,7 +467,7 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
         }
         const Comet* companion = nullptr;
         float tide = 0.f, separation = 0.f;
-        for (const auto& other : activeComets()) {
+        for (const auto& other : activeBodies()) {
             if (&other == &c) continue;
             const float d2 = norm2(sub(other.position,c.position));
             if (d2 > .16f || d2 < 1.e-10f) continue;
@@ -404,88 +494,24 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
         }
     }
 
-    const float halfHeight = 1.f/zoom, halfWidth = aspect*halfHeight;
-    const auto visible = [&](Vec point) {
-        return std::abs(point.x-focus.x) <= halfWidth && std::abs(point.y-focus.y) <= halfHeight;
-    };
-    // Packets interact reciprocally with nuclei. A packet leaving the entire
-    // simulation volume exports its mass, just as a departing comet does.
-    for (auto& p : debris) {
-        if (!p.mass) continue;
-        if (firstStep) ++p.age;
-        bool returning = false;
-        for (auto& c : activeComets()) {
-            const Vec delta = sub(c.position,p.position);
-            const float d2 = norm2(delta);
-            const float softened = std::max(d2,.045f*.045f);
-            const Vec impulse = mul(delta,g*dt/(softened*std::sqrt(softened)));
-            p.velocity = add(p.velocity,mul(impulse,c.mass));
-            c.velocity = sub(c.velocity,mul(impulse,p.mass));
-            if (p.source != c.core.id) continue;
-            if (p.kind == Debris::Kind::Stream) {
-                const float binding = g*c.mass*potentialKernel(c.position,p.position);
-                p.energyRatio = .5f*norm2(sub(p.velocity,c.velocity))/binding-1.f;
-                returning = p.energyRatio < 0.f;
-            }
-            // Only tightly bound debris mixes with the inner flow. Let
-            // marginal and escaping material finish its ballistic arc.
-            if (d2 < .32f*.32f && ((p.kind == Debris::Kind::Stream && p.energyRatio < -.16f) ||
-                (p.kind == Debris::Kind::Rock && p.age > 7))) {
-                const float drag = p.kind == Debris::Kind::Stream ? .36f : .58f;
-                const Vec change = mul(sub(c.velocity,p.velocity),drag*dt);
-                p.velocity = add(p.velocity,change);
-                c.velocity = sub(c.velocity,mul(change,p.mass/c.mass));
-                c.core.spin += p.mass*cross(delta,change);
-            }
-        }
-        float earliest = dt;
-        Comet* receiver = nullptr;
-        // Give freshly stripped material time to separate. Satellites keep
-        // their ordinary collision radius even when crossing a comet's coma.
-        const bool collectible = p.age >= 8 && p.kind != Debris::Kind::Moon && visible(p.position);
-        for (auto& c : activeComets()) {
-            if (c.core.id == p.source && p.kind == Debris::Kind::Dust && p.age < 4) continue;
-            float reach = c.core.radius;
-            if (collectible && !c.core.mergers && !c.core.hole && visible(c.position))
-                reach *= 1.75f;
-            const float time = contactTime(sub(c.position,p.position),sub(c.velocity,p.velocity),reach,earliest);
-            if (time <= earliest) { earliest = time; receiver = &c; }
-        }
-        if (receiver) {
-            const float before = receiver->mass;
-            absorb(*receiver,p.position,p.velocity,p.mass,p.spin,p.hue,g);
-            if (!receiver->core.mergers)
-                receiver->luminosity = std::min(1.4f,receiver->luminosity*std::sqrt(receiver->mass/before));
-            p.mass = 0.f;
-            continue;
-        }
-        p.position = add(p.position,mul(p.velocity,dt));
-        const Vec offset = sub(p.position,focus);
-        if (!returning && norm2(offset) > 400.f && dot(offset,p.velocity) > 0.f) p.mass = 0.f;
-    }
+    advanceDebris(dt,g,aspect,firstStep,true);
 
-    const auto remove = [&](unsigned index) {
-        --cometCount;
-        if (index != cometCount) storage[index] = storage[cometCount];
-        if (!refillAt && cometCount < targetCount) refillAt = ticks+150+mix(nextId+seed)%91;
-        groupDelay = 0.f;
-    };
     // Swept contacts in chronological order. Rebuild candidates after every
     // event since compaction and recoil invalidate the previous trajectories.
     float left = dt;
-    for (unsigned event = 0; event < maxComets && left > 0.f; ++event) {
+    for (unsigned event = 0; event < maxBodies && left > 0.f; ++event) {
         unsigned first = 0, second = 0;
         float soonest = left;
-        for (unsigned i = 0; i < cometCount; ++i) {
+        for (unsigned i = 0; i < bodyCount; ++i) {
             const auto& a = storage[i];
-            for (unsigned j = i+1; j < cometCount; ++j) {
+            for (unsigned j = i+1; j < bodyCount; ++j) {
                 const auto& b = storage[j];
                 const float t = contactTime(sub(b.position,a.position),sub(b.velocity,a.velocity),
                                             interactionRadius(a,b),left);
                 if (t <= soonest) { first = i; second = j; soonest = t; }
             }
         }
-        for (auto& c : activeComets()) c.position = add(c.position,mul(c.velocity,soonest));
+        for (auto& c : activeBodies()) c.position = add(c.position,mul(c.velocity,soonest));
         left -= soonest;
         if (first == second) break;
         if (storage[first].core.hole != storage[second].core.hole ?
@@ -500,7 +526,7 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
         if (interactionRadius(a,b) > contact && distance > contact) {
             if (disrupt(a,b,axis,distance,g)) {
                 leaveTrail(b);
-                remove(second);
+                removeBody(second);
             }
             continue;
         }
@@ -520,7 +546,7 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
                 for (auto& p : debris)
                     if (p.mass && p.source == b.core.id) p.source = r.id;
             }
-            remove(second);
+            removeBody(second);
             continue;
         }
         const float normal = dot(v,axis), tangent = cross(axis,v);
@@ -533,8 +559,8 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
         const bool fast = norm2(v) > 1.12f*escape2;
         if (energetic || grazing || fast || normal > 0.f) {
             const float push = std::max(0.f,contact-distance+.00001f);
-            const float impulse = -1.53f*std::min(normal,0.f);
-            const float drag = std::clamp(.09f*tangent,-.18f*impulse,.18f*impulse);
+            const float impulse = -1.78f*std::min(normal,0.f);
+            const float drag = std::clamp(.05f*tangent,-.18f*impulse,.18f*impulse);
             const Vec kick = add(mul(axis,impulse),mul(Vec{-axis.y,axis.x},-drag));
             const float spin = (a.mass*b.mass/total)*(distance*drag-push*(tangent-drag));
             a.core.spin += spin*a.mass/total;
@@ -556,9 +582,36 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
                         if (auto* rest = freePacket()) {
                             *rest = {b.position,b.velocity,b.mass,b.hue,b.core.spin,b.core.id,0};
                             leaveTrail(b);
-                            remove(second);
+                            removeBody(second);
                         }
                     }
+                }
+            }
+            // Moderate oblique impacts abrade a little material without binding
+            // the pair. Near-tangent contacts have negligible normal impulse.
+            if (!energetic && grazing && normal < -.12f*std::sqrt(escape2) && b.mass > .12f) {
+                const float strength = std::min(1.f,-normal*std::abs(tangent)/escape2);
+                const unsigned wanted = 2u + unsigned(strength > .4f) + unsigned(strength > .7f);
+                std::array<Debris*,4> fan;
+                unsigned count = 0;
+                for (auto& p : debris) {
+                    if (p.mass) continue;
+                    fan[count++] = &p;
+                    if (count == wanted) break;
+                }
+                if (count < 2) continue;
+                const float budget = b.mass*.035f*strength;
+                // Use at most half the lost relative kinetic energy, including
+                // donor recoil. Eject from the trailing flank, clear of the host.
+                const float loss = -impulse*(2.f*normal+impulse)+drag*(2.f*tangent-drag);
+                const float available = .5f*loss*(a.mass*b.mass/total)*(1.f-budget/b.mass)/budget;
+                const float escape = 2.f*g*b.mass*potentialKernel({}, {1.08f*b.core.radius,0.f});
+                const float speed = std::sqrt(std::min(available,escape*(.60f+.55f*strength)));
+                const Vec side = mul(Vec{-axis.y,axis.x},-std::copysign(1.f,tangent));
+                for (unsigned j = 0; j < count; ++j) {
+                    const float slope = .2f+1.4f*float(j)/float(count-1);
+                    const Vec direction = mul(add(side,mul(axis,slope)),1.f/std::sqrt(1.f+slope*slope));
+                    shed(b,*fan[j],direction,budget/count,mul(direction,speed));
                 }
             }
             continue;
@@ -577,11 +630,11 @@ void Scene::encounters(float dt, float g, float aspect, bool firstStep) {
         a.head = 0;
         a.count = 1;
         a.trail[0] = a.position;
-        remove(second);
+        removeBody(second);
     }
     // A dense cluster may exhaust the contact budget. Preserve elapsed time
     // and resolve any remaining overlaps at the start of the next substep.
     if (left > 0.f)
-        for (auto& c : activeComets()) c.position = add(c.position,mul(c.velocity,left));
+        for (auto& c : activeBodies()) c.position = add(c.position,mul(c.velocity,left));
 }
 }

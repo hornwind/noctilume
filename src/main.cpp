@@ -97,7 +97,8 @@ void resetControls() {
     for (auto key : {'C','S','A','F'}) {
         auto& effect = *effectFor(key);
         effect.setEnabled(true);
-        effect.exposure = effect.speed = 0;
+        effect.exposure = 0;
+        effect.speed = key == 'C' ? scene::Effects::defaultCometSpeed : 0;
     }
 }
 
@@ -125,7 +126,8 @@ void adjust(WPARAM arrow) {
         level = std::clamp(level + (arrow == VK_UP ? 1 : -1), effect ? -16 : -12, effect ? 16 : 24);
     } else {
         auto& rate = effect ? effect->speed : state.colorRate;
-        rate = std::clamp(rate + (arrow == VK_RIGHT ? 1 : -1), effect ? -12 : -6, effect ? 12 : 8);
+        const int maximum = effect == &state.effects.comets ? scene::Effects::maxCometSpeed : effect ? 12 : 8;
+        rate = std::clamp(rate + (arrow == VK_RIGHT ? 1 : -1), effect ? -12 : -6, maximum);
     }
 }
 
@@ -166,7 +168,7 @@ int printHelp() {
         "  Hold C with 1-9     Set the comet count directly\r\n"
         "  Hold C with + or -  Raise / lower the comet count (1 to 100)\r\n"
         "  Hold F with + or -  Raise / lower the scheduled firework rate (0.25x to 4x)\r\n"
-        "  Tap B               Toggle black holes\r\n"
+        "  Tap B               Toggle black holes, collisions and mass transfer\r\n"
         "  Hold B with +/- or Right/Left  Raise / lower the collapse threshold\r\n"
         "\r\nGlobal controls\r\n"
         "  Up / Down           Brighten / dim the scene\r\n"
@@ -475,11 +477,18 @@ void run(Renderer& renderer) {
         ++frames;
         const double interval = duration<double>(now-report).count();
         if (interval >= 5.) {
+            unsigned comets = 0, targetComets = 0, holes = 0;
+            for (const auto& screen : state.screens) {
+                if (state.black || !screen->active() || !screen->effects.comets.enabled) continue;
+                comets += screen->simulation->cometCount();
+                targetComets += screen->effects.cometCount;
+                holes += screen->simulation->blackHoleCount();
+            }
             wchar_t line[224];
-            swprintf_s(line,L"Noctilume  %ls  zoom %.2fx  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u  fireworks %.2fx  BH %ls%.2f  seed %u\n",
+            swprintf_s(line,L"Noctilume  %ls  zoom %.2fx  %.2f fps  %.2f ms/frame  light %.2fx  color %.2fx  comets %u/%u  holes %u  fireworks %.2fx  BH %ls%.2f  seed %u\n",
                        state.effects.tracking ? L"tracking" : L"fixed",state.effects.targetZoom(),
                        frames/interval,1000.*interval/frames,brightness,rate,
-                       state.effects.comets.enabled ? state.effects.cometCount : 0u,
+                       comets,targetComets,holes,
                        state.effects.fireworks.enabled ? state.effects.fireworkRate() : 0.,
                        state.effects.blackHoles ? L"" : L"off ",state.effects.collapseMass(),state.seed);
             OutputDebugStringW(line);
