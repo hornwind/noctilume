@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Shared runtime
+
+- Noctilume now uses a static library for window management, display selection, frame pacing and D3D11 presentation. The executable remains self-contained.
+- New CMake helpers let other animations build as separate executables with their own physics, controls and embedded shaders. The README includes a setup example.
+
 ## [0.5.0] - 2026-12-26
 
 ### Comet orbits and arrivals
