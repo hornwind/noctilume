@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Waves
+
+- Run `Waves.exe` for a continuous flight along a procedurally generated coast. The camera glides just above the surf, then rises over sandy coves and rocky headlands.
+- Blue bioluminescence follows gentle waves as they wash up the beach and recede. Over eight minutes, sunset fades into a starry night with a distant aurora and returns.
+- Use `--seed=N` to revisit the same coast and `--time=N` to start a chosen number of seconds into the flight.
+
 ### Shared runtime
 
 - Noctilume now uses a static library for window management, display selection, frame pacing and D3D11 presentation. The executable remains self-contained.

@@ -8,6 +8,23 @@ On a [supported system](#requirements), run `Noctilume.exe` for borderless fulls
 
 The built executable embeds its shaders and uses the static C++ runtime. It can run independently on a compatible machine.
 
+## Waves
+
+Run `build\Waves.exe` for a separate, continuous flight along a wild coastline.
+The camera descends to the surf and climbs over the coves. Blue plankton lights
+up in breaking waves and on wet sand. Sunset fades into night and returns over
+eight minutes, with a distant aurora during the dark part of the flight.
+
+```bat
+build\Waves.exe --windowed --seed=42
+build\Waves.exe --windowed --seed=42 --time=230
+```
+
+`--time=N` starts the flight N seconds in. Use the same `--seed=N` to revisit
+a stretch of coast. Escape exits, and in fullscreen 1–9 select a display and
+0 restores all displays. Waves also accepts `--help` and `--black`. The effect
+controls and command-line options below apply to Noctilume.
+
 ## Keyboard controls
 
 All four effects and black holes start enabled. Tap an effect key to toggle it on release. Hold it while pressing arrows to adjust that effect without toggling it.
@@ -171,23 +188,25 @@ cmake --build build
 build\Noctilume.exe
 ```
 
-CMake compiles the HLSL shaders with FXC and embeds them in `build\Noctilume.exe`.
+CMake compiles the HLSL shaders with FXC and embeds each set in its own
+standalone executable, `build\Noctilume.exe` or `build\Waves.exe`.
 
 ### Adding another animation
 
 The static `ambient_runtime` library owns the Win32 event loop, display selection,
 frame pacing and D3D11 presentation. Each executable supplies its own simulation,
-controls, renderer and shaders. For example, a future application could register
-its sources in `CMakeLists.txt` as follows.
+controls, renderer and shaders. Waves registers its sources in `CMakeLists.txt`
+as follows.
 
 ```cmake
 add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp)
-embed_shaders(Waves shaders/waves.hlsl vs_5_0 surface)
-embed_shaders(Waves shaders/waves.hlsl ps_5_0 shade)
+embed_shaders(Waves shaders/waves.hlsl vs_5_0 sky surface)
+embed_shaders(Waves shaders/waves.hlsl ps_5_0 atmosphere shade)
 ```
 
-The two FXC entry points are `surfaceMain` and `shadeMain`. The renderer includes
-`<waves_surface.h>` and `<waves_shade.h>` from the target's private shader directory.
+The FXC entry points for the water and terrain are `surfaceMain` and `shadeMain`.
+The renderer includes `<waves_surface.h>` and `<waves_shade.h>` alongside the sky
+shaders from the target's private shader directory.
 After configuring, build just that executable with `cmake --build build --target Waves`.
 
 1. Implement [runtime::Application](src/runtime/application.h) and call
@@ -227,6 +246,8 @@ The matching changelog section becomes the release description.
 | `src/simulation/scene.h` | Scene state and fixed frame buffers |
 | `src/renderer/` | Noctilume shaders, batches and drawing |
 | `shaders/glow.hlsl` | Light, aurora and nebula shading |
+| `src/waves/` | Waves application, flight path, procedural textures and grid |
+| `shaders/waves.hlsl` | Sky, coast, water displacement and bioluminescence |
 
 The CPU samples the scene into fixed arrays. D3D11 draws curves and instanced glows with maximum and screen blending. The render loop targets 30 FPS, waits for frame deadlines and DXGI back pressure, and caps each render surface at 1920 × 1080. Rendering pauses when the window is minimized, the session is locked or the display turns off.
 

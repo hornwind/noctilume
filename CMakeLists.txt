@@ -42,3 +42,7 @@ add_ambient_app(Noctilume src/main.cpp src/renderer/renderer.cpp
     src/simulation/encounters.cpp src/simulation/sky.cpp src/simulation/fireworks.cpp)
 embed_shaders(Noctilume shaders/glow.hlsl vs_5_0 vs particle nucleus lens)
 embed_shaders(Noctilume shaders/glow.hlsl ps_5_0 ps aurora nebula nucleusps lensps)
+
+add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp)
+embed_shaders(Waves shaders/waves.hlsl vs_5_0 sky surface)
+embed_shaders(Waves shaders/waves.hlsl ps_5_0 atmosphere shade)
