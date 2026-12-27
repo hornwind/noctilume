@@ -26,6 +26,7 @@ Texture2D<float4> sea : register(t0);
 Texture1D<float4> coastline : register(t1);
 Texture2D<float4> surfField : register(t2);
 Texture2D<float4> previousSurf : register(t3);
+Texture2D<float2> sediment : register(t5);
 RWTexture2D<float4> nextSurf : register(u0);
 SamplerState wrapLinear : register(s0);
 
@@ -274,6 +275,7 @@ struct Surface {
     float3 view : TEXCOORD3;
     float roughness : TEXCOORD4;
     float3 pool : TEXCOORD5;
+    float2 driftUV : TEXCOORD6;
 };
 
 static const float2 texel = 1./float2(64,256);
@@ -362,16 +364,25 @@ Surface surfaceMain(uint id : SV_VertexID) {
         float level = sampleSurf((cell+float2(.5,.5+rowOffset))*texel).x;
         height = lerp(height,level,weight);
     }
-    // Keep the beach fixed while the shallow water runs up and drains away.
-    float land = islandHeight(-d,profile,cape);
-    float y = max(land,height)-altitude;
-    Surface o;
-    o.position = project(x,y,z);
     // Sample the broad sand tones once per vertex. Integer rotations in
     // route coordinates keep both noise fields continuous across the wrap.
     float2 island = float2(uv.x,coastZ+local.y)/8192;
     float2 broadUV = float2(23*island.x-13*island.y,13*island.x+23*island.y);
     float broad = sea.SampleLevel(wrapLinear,broadUV+seed,lod).a-.5;
+    // Warp the deposits with the coastline. Keep the surf solver's bed
+    // and the ground at plant roots unchanged. Limit relief to +/- 5 cm.
+    float2 driftUV = float2(15*uv.x-5*uv.y,5*uv.x+15*uv.y)/256
+                   + seed + .28*float2(broad,cove.a) + .17*profile.zw;
+    float land = islandHeight(-d,profile,cape);
+    float dry = smoothstep(2.7,3.8,-d)*(1-smoothstep(5.8,7.2,-d));
+    [branch] if (dry > 0) {
+        float deposit = sediment.SampleLevel(wrapLinear,driftUV,lod+4).r-.5;
+        land += .10*dry*deposit;
+    }
+    float y = max(land,height)-altitude;
+    Surface o;
+    o.position = project(x,y,z);
+    o.driftUV = driftUV;
     o.uv = float3(uv,broad);
     o.beach = float4(d,land,profile.z,seaHeight);
     o.waves = float4(peaks,slope);
@@ -381,7 +392,43 @@ Surface surfaceMain(uint id : SV_VertexID) {
     return o;
 }
 
-float3 beachColor(Surface input, float grazing) {
+// One sparse candidate per square metre. Keep the sub-cell position in
+// local coordinates, and wrap only the integer address at the route seam.
+float3 pebble(float3 sand, float2 uv, float pixel, float grain) {
+    float2 p = uv + seed;
+    int2 cell = int2(floor(p));
+    cell.y = (cell.y + int(round(coastZ-tileZ))) & 8191;
+    uint h = asuint(cell.x)*0x9e3779b9u + uint(cell.y)*0x85ebca6bu + asuint(seedX);
+    h = (h ^ (h >> 16))*0x7feb352du;
+    h = (h ^ (h >> 15))*0x846ca68bu;
+    h ^= h >> 16;
+    [branch] if ((h & 15u) == 0) {
+        float2 centre = .15 + (.70/63)*float2((h>>4)&63u,(h>>10)&63u);
+        float radius = .025 + .004*((h>>16)&15u);
+        float2 delta = (frac(p)-centre)/radius;
+        float angle = (h>>20 & 31u)*.09817477;
+        float s,c;
+        sincos(angle,s,c);
+        float2 axis = float2(c,s);
+        float2 q = float2(dot(delta,axis),dot(delta,float2(-s,c)));
+        q.y *= 1.06+.11*((h>>25)&7u);
+        q.x += .13*q.y*q.y;
+        float r = length(q);
+        float aa = max(.08,pixel/radius);
+        float mask = 1-smoothstep(1-.65*aa,1+.65*aa,r);
+        float shadow = bell(length(delta-float2(.38,-.24))*1.13)
+                     * (1-smoothstep(1.2,1.75,length(delta)));
+        float tone = (h>>28)/15.;
+        float facing = saturate(.53-.40*delta.x+.32*delta.y-.21*r*r);
+        float3 stone = lerp(float3(.41,.44,.49),float3(1.13,1.05,.94),tone)
+                     * (.60+.70*facing+.17*grain);
+        float3 tint = lerp(1-.48*shadow,stone,mask);
+        sand *= lerp(1,tint,1-smoothstep(.55,1.35,aa));
+    }
+    return sand;
+}
+
+float3 beachColor(Surface input, float grazing, float water, float grain) {
     float d = input.beach.x;
     float broad = input.uv.z;
     // The alpha channel contains smooth value noise with 16 cells per tile.
@@ -391,12 +438,33 @@ float3 beachColor(Surface input, float grazing) {
     float2 field = sea.Sample(wrapLinear,patchUV+seed.yx+broad*float2(.073,-.049)).ag-.5;
     float strandline = d+2.35+.89*broad+.48*field.x+.14*field.y;
     float3 sand = lerp(float3(.032,.042,.058),float3(.204,.158,.121),daylight)
-                * (.78+.15*broad+.069*field.x+.02*field.y);
+                * (.78+.20*broad+.13*field.x+.075*field.y);
     float slick = smoothstep(-.73,.78,strandline);
     sand *= 1-.39*slick-.12*bell(strandline*4);
     sand += slick*daylight*float3(.12,.068,.035)*grazing;
     float grassLine = 11.6 + 4*input.beach.z + 5.1*broad + 3.8*field.x + 1.65*field.y;
     float cover = smoothstep(grassLine,grassLine+3.1,-d);
+    // Measure the long axis of the pixel on the ground before branching.
+    // Smooth out subpixel grains and stones even at grazing angles.
+    float2 uv = input.uv.xy;
+    float2 dx = ddx(uv), dy = ddy(uv);
+    float pixel = sqrt(max(dot(dx,dx),dot(dy,dy)));
+    [branch] if (water < 1 && cover < 1) {
+        float lod = log2(max(.001,pixel)*32);
+        float2 drift = sediment.SampleLevel(wrapLinear,input.driftUV,lod).rg-.5;
+        // Different rotations, scales and bends prevent the small deposits
+        // from lining up with the larger ones, even on high passes.
+        float2 fineUV = float2(59*uv.x+21*uv.y,59*uv.y-21*uv.x)/256
+                      + seed.yx + .23*field + .18*drift.x;
+        float2 fine = sediment.SampleLevel(wrapLinear,fineUV,lod+2).rg-.5;
+        // Sheltered pockets retain rough deposits between smoother stretches.
+        // Keep the mineral flecks visible even on the wind-scoured faces.
+        float shelter = smoothstep(-.35,.35,field.x-.65*field.y+.42*broad-.40*drift.x);
+        float relief = .16*drift.x + .32*drift.y + .12*fine.x + .24*fine.y;
+        float detail = (.42+.63*shelter)*relief + (.32+.14*field.y)*(grain-.5);
+        sand *= 1 + (1-.60*slick)*detail;
+        [branch] if (pixel < .115) sand = pebble(sand,uv,pixel,grain-.5);
+    }
     float3 scrub = lerp(float3(.016,.029,.031),float3(.108,.109,.063),daylight);
     return lerp(sand,scrub*(.94+.36*broad+.21*field.x+.15*field.y),cover);
 }
@@ -462,7 +530,7 @@ float4 shadeMain(Surface input) : SV_Target {
            + float3(.68,.45,.16)*reflection)*grazing*grazing;
     float skyReflection = bell((u+.48+slope)*1.85)*bell((grazing-.86+.43*slope)*7);
     ocean += (1-daylight)*float3(.008,.066,.059)*skyReflection*(.4+chopMap.g);
-    float3 color = lerp(beachColor(input,grazing),ocean,water);
+    float3 color = lerp(beachColor(input,grazing,water,grain),ocean,water);
 
     // A bright advancing lip and a thin, aerated sheet behind it.
     // Detail fades through the mip chain as the camera rises.

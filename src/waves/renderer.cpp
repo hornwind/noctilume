@@ -115,7 +115,8 @@ float hillTop(const Shore& a, const Shore& b, float x) {
     const float cape = capeAt(p);
     float inland = x-p.position+3.2f*cape;
     inland += (.44f+1.105f*p.exposure)*smoothStep(6,2,inland);
-    return islandHeight(p,cape,inland);
+    // Include the maximum dry-sand displacement in surfaceMain.
+    return islandHeight(p,cape,inland)+.05f;
 }
 
 float clearTerrain(float altitude, float x, double z, float aspect, float pitch, float gridStart) {
@@ -163,10 +164,11 @@ float field(unsigned x, unsigned y, unsigned cell, unsigned salt) {
                      std::lerp(corner(i,j+1),corner(i+1,j+1),weight(x)),weight(y));
 }
 
+uint32_t byte(float x) { return uint32_t(255.f*std::clamp(x,0.f,1.f) + .5f); }
+
 // Pack speckle, turbulent relief, foam filaments and smooth swells together.
 std::vector<uint32_t> makeNoise() {
     std::vector<uint32_t> pixels(side*side);
-    auto byte = [](float x) { return uint32_t(255.f*std::clamp(x,0.f,1.f) + .5f); };
     for (unsigned y = 0; y < side; ++y) {
         for (unsigned x = 0; x < side; ++x) {
             const float a = field(x,y,32,1u<<20);
@@ -180,6 +182,67 @@ std::vector<uint32_t> makeNoise() {
             const unsigned i = y*side+x;
             pixels[i] = byte(unit(i)) | byte(.5f+relief)<<8 |
                         byte(1.f-12.f*vein)<<16 | byte(.5f+a)<<24;
+        }
+    }
+    return pixels;
+}
+
+// Deposit overlapping, wind-stretched heaps and hollows on a torus. Random
+// centres avoid the lattice that survives mip filtering of regular noise.
+std::vector<uint16_t> makeSand() {
+    std::vector<float> bed(side*side);
+    auto at = [&](int x, int z) -> float& {
+        return bed[(unsigned(x)&(side-1)) + side*(unsigned(z)&(side-1))];
+    };
+    uint32_t key = 0x7a33f5u;
+    auto scatter = [&](int count, int span, float amplitude) {
+        for (int i = 0; i < count; ++i) {
+            const int cx = int(unit(key++)*side), cz = int(unit(key++)*side);
+            const float width = span*(.26f+.51f*unit(key++));
+            const float reach = span*(.6f+.4f*unit(key++));
+            const float skew = .88f*(unit(key++)-.5f);
+            const float height = amplitude*(unit(key++)-.5f);
+            for (int z = -span; z <= span; ++z) {
+                const float v = z/reach;
+                const float drift = skew*z;
+                const int start = int(std::floor(drift-width));
+                const int end = int(std::ceil(drift+width));
+                for (int x = start; x <= end; ++x) {
+                    const float u = (x-drift)/width;
+                    const float w = std::max(0.f,1-u*u-v*v);
+                    at(cx+x,cz+z) += height*w*w;
+                }
+            }
+        }
+    };
+    scatter(520,42,.61f);
+    scatter(3600,15,.26f);
+    scatter(21500,5,.11f);
+
+    // Let steep faces slump into their neighbours. Each pair exchanges
+    // equal amounts, including across the edges. Only run at startup.
+    auto settle = [](float& a, float& b) {
+        const float delta = a-b;
+        const float flow = .24f*(delta-std::clamp(delta,-.037f,.037f));
+        a -= flow;
+        b += flow;
+    };
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int z = 0; z < int(side); ++z) {
+            for (int x = 0; x < int(side); ++x) {
+                settle(at(x,z),at(x+1,z));
+                settle(at(x,z),at(x,z+1));
+            }
+        }
+    }
+
+    // Store height and signed slope towards the low sun. Both filter to
+    // their local mean in the mip chain without per-pixel neighbour taps.
+    std::vector<uint16_t> pixels(side*side);
+    for (int z = 0; z < int(side); ++z) {
+        for (int x = 0; x < int(side); ++x) {
+            const float slope = at(x+1,z)-at(x-1,z) + .6f*(at(x,z-1)-at(x,z+1));
+            pixels[z*side+x] = uint16_t(byte(.5f+at(x,z)) | byte(.5f+5.4f*slope)<<8);
         }
     }
     return pixels;
@@ -307,11 +370,16 @@ Coast::Coast() {
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-    Ptr<ID3D11Texture2D> texture;
-    check(device->CreateTexture2D(&desc,nullptr,&texture),L"Create sea noise");
-    check(device->CreateShaderResourceView(texture.Get(),nullptr,&noise),L"Create sea noise view");
-    context->UpdateSubresource(texture.Get(),0,nullptr,makeNoise().data(),side*4,0);
-    context->GenerateMips(noise.Get());
+    auto makeField = [&](const auto& pixels, Ptr<ID3D11ShaderResourceView>& view) {
+        Ptr<ID3D11Texture2D> texture;
+        check(device->CreateTexture2D(&desc,nullptr,&texture),L"Create coastal texture");
+        check(device->CreateShaderResourceView(texture.Get(),nullptr,&view),L"Create coastal texture view");
+        context->UpdateSubresource(texture.Get(),0,nullptr,pixels.data(),side*sizeof(pixels[0]),0);
+        context->GenerateMips(view.Get());
+    };
+    makeField(makeNoise(),noise);
+    desc.Format = DXGI_FORMAT_R8G8_UNORM;
+    makeField(makeSand(),sand);
     D3D11_TEXTURE1D_DESC strip{};
     strip.Width = length;
     strip.MipLevels = strip.ArraySize = 1;
@@ -342,6 +410,8 @@ Coast::Coast() {
     context->VSSetShaderResources(0,1,noise.GetAddressOf());
     context->VSSetShaderResources(1,1,profile.GetAddressOf());
     context->PSSetShaderResources(0,1,noise.GetAddressOf());
+    context->VSSetShaderResources(5,1,sand.GetAddressOf());
+    context->PSSetShaderResources(5,1,sand.GetAddressOf());
     context->VSSetSamplers(0,1,sampler.GetAddressOf());
     context->PSSetSamplers(0,1,sampler.GetAddressOf());
     context->CSSetShader(surf.Get(),nullptr,0);

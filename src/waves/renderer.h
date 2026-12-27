@@ -49,7 +49,7 @@ private:
     Ptr<ID3D11ShaderResourceView> leaves;
     Ptr<ID3D11BlendState> coverage;
     Ptr<ID3D11DepthStencilState> readDepth;
-    Ptr<ID3D11ShaderResourceView> noise, profile;
+    Ptr<ID3D11ShaderResourceView> noise, profile, sand;
     Ptr<ID3D11SamplerState> sampler;
     Ptr<ID3D11RasterizerState> raster;
 };

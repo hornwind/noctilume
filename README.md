@@ -13,6 +13,8 @@ The built executable embeds its shaders and uses the static C++ runtime. It can 
 Run `build\Waves.exe` for a continuous flight along an uninhabited Pacific
 coral island. The camera descends to the surf, lifts gently over headlands
 and climbs over sandy coves.
+Patchy sand drifts rise a few centimetres above the dry beach. The wet
+sand near the surf is smoother, with an occasional pebble along the shore.
 Dune grass, pineapple rosettes, pennywort and ferns fringe the open sand.
 Inland, elephant ears, monstera and deeply lobed philodendrons grow beneath
 banana plants, fan palms, fishtail palms and broadleaf trees. Each seed
