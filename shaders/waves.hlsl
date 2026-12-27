@@ -131,7 +131,7 @@ float4 project(float x, float y, float z) {
 
 struct Surface {
     float4 position : SV_Position;
-    float2 uv : TEXCOORD0;
+    float3 uv : TEXCOORD0;
     float4 beach : TEXCOORD1;
     float4 waves : TEXCOORD2;
     float3 view : TEXCOORD3;
@@ -181,7 +181,12 @@ Surface surfaceMain(uint id : SV_VertexID) {
     float y = height-altitude;
     Surface o;
     o.position = project(x,y,z);
-    o.uv = uv;
+    // Sample the broad sand tones once per vertex. Integer rotations in
+    // route coordinates keep both noise fields continuous across the wrap.
+    float2 island = float2(uv.x,coastZ+local.y)/8192;
+    float2 broadUV = float2(23*island.x-13*island.y,13*island.x+23*island.y);
+    float broad = sea.SampleLevel(wrapLinear,broadUV+seed,lod).a-.5;
+    o.uv = float3(uv,broad);
     // The short wavelets bend along the contours as they enter the shallows.
     float wavelet = 2.85*d + breaker + .68*sin(172*a) + .43*secondary
                   + 1.5*(stone.a-.5) + 2.1*profile.w;
@@ -192,8 +197,28 @@ Surface surfaceMain(uint id : SV_VertexID) {
     return o;
 }
 
+float3 beachColor(Surface input, float grazing) {
+    float d = input.beach.x;
+    float broad = input.uv.z;
+    // The alpha channel contains smooth value noise with 16 cells per tile.
+    // Bend the smaller (~6 m) patches around the larger (~19 m) ones.
+    float2 island = float2(input.uv.x,coastZ+input.view.z)/8192;
+    float2 patchUV = float2(67*island.x+53*island.y,67*island.y-53*island.x);
+    float2 field = sea.Sample(wrapLinear,patchUV+seed.yx+broad*float2(.073,-.049)).ag-.5;
+    float strandline = d+2.35+.89*broad+.48*field.x+.14*field.y;
+    float3 sand = lerp(float3(.032,.042,.058),float3(.204,.158,.121),daylight)
+                * (.78+.15*broad+.069*field.x+.02*field.y);
+    float slick = smoothstep(-.73,.78,strandline);
+    sand *= 1-.39*slick-.12*bell(strandline*4);
+    sand += slick*daylight*float3(.12,.068,.035)*grazing;
+    float grassLine = 11.6 + 4*input.beach.z + 5.1*broad + 3.8*field.x + 1.65*field.y;
+    float cover = smoothstep(grassLine,grassLine+3.1,-d);
+    float3 scrub = lerp(float3(.016,.029,.031),float3(.108,.109,.063),daylight);
+    return lerp(sand,scrub*(.94+.36*broad+.21*field.x+.15*field.y),cover);
+}
+
 float4 shadeMain(Surface input) : SV_Target {
-    float2 uv = input.uv;
+    float2 uv = input.uv.xy;
     float d = input.beach.x;
     float distance = length(input.view);
     float2 flow = float2(-drift,wash);
@@ -201,7 +226,7 @@ float4 shadeMain(Surface input) : SV_Target {
     float4 eddy = sea.Sample(wrapLinear,uv/16+seed+float2(-wash,0));
     float2 curl = float2(chopMap.g,eddy.g)-.5;
     float4 lace = sea.Sample(wrapLinear,uv/4+seed+.065*curl+float2(-drift,0));
-    float4 sand = sea.Sample(wrapLinear,uv/2+seed);
+    float4 foamNoise = sea.Sample(wrapLinear,uv/2+seed);
     float grain = sea.Sample(wrapLinear,uv*.25+seed).r;
     float surfaceNoise = .55*curl.x + .31*curl.y + .14*(lace.g-.5);
     float depth = input.beach.w;
@@ -223,28 +248,15 @@ float4 shadeMain(Surface input) : SV_Target {
            + float3(.68,.45,.16)*reflection)*grazing*grazing;
     float skyReflection = bell((u+.48+slope)*1.85)*bell((grazing-.86+.43*slope)*7);
     ocean += (1-daylight)*float3(.008,.066,.059)*skyReflection*(.4+chopMap.g);
-    float dune = sea.Sample(wrapLinear,uv/64+seed).g;
-    // The high-water mark and coral grains stay on the sand as waves recede.
-    float strandline = d+2.35+.91*(dune-.5)+.19*(sand.g-.5);
-    float flecks = smoothstep(.72,.93,.62*grain+.38*sand.r);
-    float3 beach = lerp(float3(.032,.042,.058),float3(.204,.158,.121),daylight)
-                 * (.41+.22*sand.g+.16*grain+.34*dune+.27*flecks);
-    float slick = smoothstep(-.73,.78,strandline);
-    beach *= 1-.39*slick-.12*bell(strandline*4);
-    beach += slick*daylight*float3(.12,.068,.035)*grazing;
-    float grassLine = 11.6 + 4*input.beach.z + 7*(dune-.5) + 1.8*(sand.g-.5);
-    float cover = smoothstep(grassLine,grassLine+3.1,-d);
-    float3 scrub = lerp(float3(.016,.029,.031),float3(.108,.109,.063),daylight);
-    beach = lerp(beach,scrub*(.36+.84*dune+.32*grain),cover);
-    float3 color = lerp(beach,ocean,water);
+    float3 color = lerp(beachColor(input,grazing),ocean,water);
 
     // A bright advancing lip and a thin, aerated sheet behind it.
     // Detail fades through the mip chain as the camera rises.
     float front = bell((edge-.095+.16*surfaceNoise)*11);
     float sheet = exp2(-edge*1.6);
     float ripple = bell((edge-.76+.72*surfaceNoise+.28*input.waves.z)*8);
-    float bubbles = .56*lace.b + .35*sand.b + .34*lace.g;
-    float sparks = smoothstep(.58,.91,grain*.75+sand.r*.25);
+    float bubbles = .56*lace.b + .35*foamNoise.b + .34*lace.g;
+    float sparks = smoothstep(.58,.91,grain*.75+foamNoise.r*.25);
     float plankton = .05 + .61*bubbles*bubbles + 2.85*sparks;
     float foam = front*(.31+.89*plankton)+sheet*.76*plankton
                + ripple*(.18+.58*plankton);
