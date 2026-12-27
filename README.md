@@ -17,6 +17,10 @@ Dune grass, pineapple rosettes, pennywort and ferns fringe the open sand.
 Inland, elephant ears, monstera and deeply lobed philodendrons grow beneath
 banana plants, fan palms, fishtail palms and broadleaf trees. Each seed
 determines the clearings, the mix of plants and where each species clusters.
+Gusts travel from the sea across the beach. Grass and leaves flutter first,
+then the trunks bend under the load of their crowns. Thicker trunks and
+branches flex less. The same wind drives ripples, changes the height of
+short waves and pushes shallow water towards the beach.
 Gentle swells slow and turn as the water gets shallower. A small Direct3D 11
 compute shader simulates the last few metres of surf. Moving water carries
 the blue plankton glow until it fades, leaving the exposed sand dark.

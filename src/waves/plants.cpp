@@ -79,14 +79,23 @@ float habitat(uint32_t seed, float z, float x, int period, float width) {
                      std::lerp(knot(i,j+1),knot(i+1,j+1),t),smooth(v-j));
 }
 
+// Cantilever deflection under a 5 m/s reference wind (about 15 Pa).
+// Use the effective section of a tapered member, I = pi*r^4/4. The
+// projected area includes gaps in the foliage and the drag coefficient.
+float deflection(float length, float radius, float modulus, float area, float loadFactor) {
+    const float r2 = radius*radius;
+    return 15.f*area*length*length*length/(loadFactor*modulus*(turn/8)*r2*r2);
+}
+
 // Each instance is a bent frond, a trunk, a cluster of leaves or a tuft.
 // Coordinates are relative to the patch along the route, even at the seam.
 struct Part {
     float x,y,z,layer;
     float width,height,dx,dz;
     float bend,light,phase,opacity;
+    float crownX,crownZ,trunkFlex,branchFlex;
 };
-static_assert(sizeof(Part) == 48);
+static_assert(sizeof(Part) == 64);
 
 struct Group {
     float x,z,radius,range;
@@ -165,26 +174,37 @@ struct Vegetation {
             const float size = r.range(.60f,1.25f)*(.81f+.38f*wet);
             const float height = size*(palm ? r.range(5.5f,9.4f) : r.range(3.2f,7.7f));
             const float lean = size*(palm ? r.range(-2.6f,-.2f) : r.range(-.8f,.8f));
-            const float sway = r.range(-1.3f,1.3f)*size;
+            const float leanZ = r.range(-1.3f,1.3f)*size;
             const float phase = turn*r.next(), tone = r.range(.69f,1.18f);
-            Part* trunk = plant(p.z,p.x,7.5f*size,385);
+            Part* trunk = plant(p.z,p.x,(palm ? 9.f : 7.5f)*size,385);
             trunk->y -= .36f;
             trunk->width = (palm ? .21f : .32f)*size;
             trunk->height = height+.36f;
             trunk->dx = lean;
-            trunk->dz = sway;
+            trunk->dz = leanZ;
             trunk->light = tone;
             trunk->phase = phase;
             const int count = palm ? 10+int(4*r.next()) : 5+int(5*r.next());
+            // The crown loads the trunk near its tip. Share its position
+            // and compliance across all children, including off-axis limbs.
+            trunk->crownX = trunk->x+lean;
+            trunk->crownZ = p.z+leanZ;
+            const float area = (palm ? 11.f : 19.f)*size*size;
+            trunk->trunkFlex = deflection(height,.68f*trunk->width,palm ? 1.8e9f : 5.e9f,area,3);
+            // Divide the conducting area at the trunk tip among the limbs.
+            const float branchRadius = .41f*trunk->width/std::sqrt(float(count));
             patch.group[patch.groups-1].count += count;
             for (int j = 0; j < count; ++j) {
                 const float angle = phase+j*2.399963f+r.range(-.24f,.24f);
                 const float age = float(j)/(count-1);
                 const float layer = float(1+int(variants*r.next()));
                 Part& part = patch.part[patch.parts++];
-                part = {trunk->x+lean,trunk->y+trunk->height,p.z+sway,layer};
+                part = {trunk->crownX,trunk->y+trunk->height,trunk->crownZ,layer};
+                part.crownX = trunk->crownX;
+                part.crownZ = trunk->crownZ;
+                part.trunkFlex = trunk->trunkFlex;
                 part.light = tone*r.range(.79f,1.14f)*(1-.29f*age);
-                part.phase = phase+age;
+                part.phase = angle;
                 if (palm) {
                     const float length = size*(1.4f+1.9f*std::sin(2.23f*age))*r.range(.85f,1.18f);
                     part.dx = length*std::cos(angle);
@@ -192,6 +212,10 @@ struct Vegetation {
                     part.width = size*r.range(.51f,.86f);
                     part.height = size*(2.08f-4.2f*age);
                     part.bend = size*r.range(.52f,1.02f);
+                    // Leaflets distribute their load along the midrib.
+                    const float reach = std::sqrt(length*length+part.height*part.height);
+                    part.branchFlex = deflection(reach,branchRadius*(.78f+.16f*age),
+                                                 2.2e9f,.55f*reach*part.width,8);
                 } else {
                     const float radius = size*2.18f*std::sqrt(age);
                     part.x += radius*std::cos(angle);
@@ -200,6 +224,9 @@ struct Vegetation {
                     part.layer += variants;
                     part.width = size*r.range(1.85f,3.01f);
                     part.height = part.width*r.range(1.25f,1.82f);
+                    const float reach = std::sqrt(radius*radius+.36f*part.height*part.height);
+                    part.branchFlex = deflection(reach,branchRadius*(1.08f-.28f*age),
+                                                 5.e9f,.35f*part.width*part.height,3);
                 }
             }
         }
@@ -268,9 +295,10 @@ void Coast::preparePlants() {
     const D3D11_INPUT_ELEMENT_DESC format[] = {
         {"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_INSTANCE_DATA,1},
         {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,16,D3D11_INPUT_PER_INSTANCE_DATA,1},
-        {"TEXCOORD",1,DXGI_FORMAT_R32G32B32A32_FLOAT,0,32,D3D11_INPUT_PER_INSTANCE_DATA,1}
+        {"TEXCOORD",1,DXGI_FORMAT_R32G32B32A32_FLOAT,0,32,D3D11_INPUT_PER_INSTANCE_DATA,1},
+        {"TEXCOORD",2,DXGI_FORMAT_R32G32B32A32_FLOAT,0,48,D3D11_INPUT_PER_INSTANCE_DATA,1}
     };
-    check(device->CreateInputLayout(format,3,waves_plant,sizeof waves_plant,&plantLayout),
+    check(device->CreateInputLayout(format,UINT(std::size(format)),waves_plant,sizeof waves_plant,&plantLayout),
           L"Create plant instance layout");
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth = blocks*maxParts*sizeof(Part);
@@ -376,6 +404,7 @@ void Coast::drawPlants(Vegetation& grove, uint32_t seed, float along, float eye,
         for (int j = 0; j < g.count; ++j) {
             Part p = g.first[j];
             p.z += g.offset;
+            p.crownZ += g.offset;
             p.opacity = g.opacity;
             out[instances++] = p;
         }

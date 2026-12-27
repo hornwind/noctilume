@@ -2,14 +2,17 @@ cbuffer Flight : register(b0) {
     float aspect, altitude, pitchSin, pitchCos;
     float eyeX, yawSin, yawCos, daylight;
     float coastZ, tileZ, seedX, seedY;
-    float swell, chop, skyGlow, band;
-    float drift, wash, wind, curtain;
+    float rustle, flutter, skyGlow, band;
+    float2 rippleTravel;
+    float cloudDrift, curtain;
     float columns, rows, rowOffset, previousOffset;
     float4 oceanClock;
+    float4 air;
     float frameBlend, gridStart, pixelAngle;
 };
 cbuffer Step : register(b1) {
     float4 stepClock;
+    float4 stepAir;
     int stepRow, shiftRows, initialize, unused;
 };
 Texture2D<float4> sea : register(t0);
@@ -28,6 +31,13 @@ float2 world(float2 p) {
 }
 
 float bell(float x) { return exp2(-x*x); }
+
+// Velocity in world x,z (m/s). The two noise channels share a 16 m
+// envelope. Smaller eddies turn the flow inside each passing gust.
+float2 windAt(float2 p, float4 state) {
+    float2 noise = sea.SampleLevel(wrapLinear,p/256+state.zw,2).ag-.5;
+    return state.xy + float2(3.8*noise.x,3.2*(noise.y-.55*noise.x));
+}
 
 float3 horizon(float u) {
     float gold = bell((u-sun)*1.48);
@@ -93,8 +103,8 @@ float4 atmosphereMain(Sky input) : SV_Target {
     float2 p = float2(ground.x,input.ray.y*pitchCos - pitchSin)/max(.2,ground.y);
     float h = max(0,p.y);
     float2 q = float2(.22*p.x,.84*sqrt(h+.026)) + seed;
-    float4 low = sea.Sample(wrapLinear,q + float2(wind,0));
-    float4 high = sea.Sample(wrapLinear,q*float2(2.4,4.7) + float2(wind*2,0));
+    float4 low = sea.Sample(wrapLinear,q + float2(cloudDrift,0));
+    float4 high = sea.Sample(wrapLinear,q*float2(2.4,4.7) + float2(cloudDrift*2,0));
     float density = .68*low.g + .32*high.g;
     float clouds = smoothstep(.42,.69,density)*smoothstep(.004,.07,h);
     float glow = bell((p.x-sun)*3.25)*bell((h-.035)*10);
@@ -129,8 +139,14 @@ float capeAt(float4 profile) {
 // Beyond 10 m the wave numbers approach their deep-water values.
 static const float3 omega = float3(1.28228,.86071,2.20463);
 static const float3 deepK = float3(.158,.059,.471);
-static const float3 amplitude = float3(.016,.011,.006);
 static const float grade = .058;
+
+// Long swell comes from offshore. Only the short train gains energy
+// locally, mainly from the component blowing along its direction of travel.
+float3 amplitudes(float2 velocity, float2 meanWind) {
+    float following = dot(lerp(meanWind,velocity,.38),float2(.95,-.31));
+    return float3(.016,.011,.002+.009*smoothstep(1.5,8,following));
+}
 
 float3 wavePhase(float d, float shoreX, float a, float3 clock) {
     float travel = 2.6515*(sqrt(clamp(d+.7,.15,10.7))-.83666);
@@ -165,6 +181,10 @@ void surfMain(uint3 id : SV_DispatchThreadID) {
     int2 cell = int2(id.xy);
     float d = (cell.x-12)*.25;
     float bed = -grade*d;
+    float z = (stepRow+cell.y-32)*.25;
+    float4 profile = coastline.SampleLevel(wrapLinear,(z+.5)/8192,0);
+    float shoreX = profile.x-3.2*capeAt(profile);
+    float2 velocity = windAt(float2(shoreX-d,z),stepAir);
     int2 p = cell+int2(0,shiftRows);
     float forcing = max(smoothstep(8,12,d),1-smoothstep(1,19,min(cell.y,255-p.y)));
     if (initialize || cell.x == 0) forcing = 1;
@@ -184,13 +204,16 @@ void surfMain(uint3 id : SV_DispatchThreadID) {
         float trail = c.w + dtOverDx*dot(abs(flow),upstream-c.w);
         float agitation = dot(flow,flow)*4 + abs(change)*52;
         float light = max(.963*trail,smoothstep(.018,.36,agitation));
-        result = float4(bed+min(h,max(0,.15-bed)),east.x,north.x,light*saturate(180*h));
+        // Wind stress rho_air*Cd*|U|U. Positive d points out to sea.
+        // Accelerate each stored face once, after the shared flux update.
+        // Limit the inverse depth in the thin sheet at the wet/dry front.
+        float2 stress = (1.5e-6/30)*length(velocity)*float2(-velocity.x,velocity.y);
+        float2 flowNext = float2(east.x,north.x)+stress*(saturate(100*h)/max(.025,h));
+        result = float4(bed+min(h,max(0,.15-bed)),clamp(flowNext,-.76,.76),light*saturate(180*h));
     }
     [branch] if (forcing > 0) {
-        float z = (stepRow+cell.y-32)*.25;
-        float4 profile = coastline.SampleLevel(wrapLinear,(z+.5)/8192,0);
-        float3 phase = wavePhase(d,profile.x-3.2*capeAt(profile),z*(6.28318530718/8192.),stepClock.xyz);
-        float eta = dot(amplitude,sin(phase));
+        float3 phase = wavePhase(d,shoreX,z*(6.28318530718/8192.),stepClock.xyz);
+        float eta = dot(amplitudes(velocity,stepAir.xy),sin(phase));
         float speed = -eta*sqrt(9.81/max(.08,stepClock.w-bed));
         float4 incident = float4(max(bed,stepClock.w+eta),speed,0,0);
         result = lerp(result,incident,forcing);
@@ -218,6 +241,7 @@ struct Surface {
     float4 beach : TEXCOORD1;
     float4 waves : TEXCOORD2;
     float3 view : TEXCOORD3;
+    float roughness : TEXCOORD4;
 };
 
 static const float2 texel = 1./float2(64,256);
@@ -284,6 +308,8 @@ Surface surfaceMain(uint id : SV_VertexID) {
     float3 phase = wavePhase(d,profile.x-3.2*cape,a,oceanClock.xyz);
     float3 peaks, orbit;
     sincos(phase,peaks,orbit);
+    float2 velocity = windAt(uv,air);
+    float3 amplitude = amplitudes(velocity,air.xy);
     float seaHeight = oceanClock.w + dot(amplitude,peaks);
     float slope = dot(amplitude*orbit,lerp(omega*.48,deepK,smoothstep(4,32,d)));
     // Horizontal Gerstner orbits fade out where the shallow solver takes over.
@@ -318,6 +344,7 @@ Surface surfaceMain(uint id : SV_VertexID) {
     o.beach = float4(d,land,profile.z,seaHeight);
     o.waves = float4(peaks,slope);
     o.view = float3(local.x,y,local.y);
+    o.roughness = .36+.96*smoothstep(1.5,8,length(velocity));
     return o;
 }
 
@@ -353,17 +380,20 @@ float4 shadeMain(Surface input) : SV_Target {
     float2 uv = input.uv.xy;
     float d = input.beach.x;
     float distance = length(input.view);
-    float2 flow = float2(-drift,wash);
-    float4 chopMap = sea.Sample(wrapLinear,uv*float2(.125,.03125)+seed+flow);
-    float4 eddy = sea.Sample(wrapLinear,uv/16+seed+float2(-wash,0));
+    // Integer cycles per 256 m preserve both the route and advection seams.
+    // Short crests run across the prevailing onshore wind.
+    float2 p = uv-rippleTravel;
+    float2 chopUV = float2(32*p.x+8*p.y,8*p.y-2*p.x)/256;
+    float4 chopMap = sea.Sample(wrapLinear,chopUV+seed);
+    float4 eddy = sea.Sample(wrapLinear,(uv-.25*rippleTravel)/16+seed);
     float2 curl = float2(chopMap.g,eddy.g)-.5;
-    float4 lace = sea.Sample(wrapLinear,uv/4+seed+.065*curl+float2(-drift,0));
+    float4 lace = sea.Sample(wrapLinear,(uv-.5*rippleTravel)/4+seed+.065*curl);
     // Rotate the fine filaments away from the wave grid. Integer turns
     // over 256 metres keep the pattern continuous at the route wrap.
     float2 foamUV = float2(101*uv.x+79*uv.y,101*uv.y-79*uv.x)/256;
     float4 foamNoise = sea.Sample(wrapLinear,foamUV+seed+.09*curl);
     float grain = sea.Sample(wrapLinear,uv*.25+seed).r;
-    float surfaceNoise = .55*curl.x + .31*curl.y + .14*(lace.g-.5);
+    float surfaceNoise = input.roughness*(.55*curl.x + .31*curl.y + .14*(lace.g-.5));
     float level = input.beach.w;
     float activity = 0;
     float2 cell = surfCell(d,input.view.z);
@@ -446,15 +476,30 @@ struct Plant {
     float4 color : COLOR0;
 };
 
+// Drag relative to the reference load at 5 m/s. Foliage turns out of
+// strong gusts, reducing the area it presents to the wind.
+float2 windLoad(float2 velocity) {
+    float speed = length(velocity);
+    return velocity*(speed/(25+.55*max(0,speed*speed-25)));
+}
+
+float beam(float t) { return .5*t*t*(3-t); }
+
 Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
-                float4 detail : TEXCOORD1, uint id : SV_VertexID) {
+                float4 detail : TEXCOORD1, float4 support : TEXCOORD2, uint id : SV_VertexID) {
     // Layer 0 is an analytic stem. Layers 1–12 are four masks each for
     // fronds, broadleaf crowns and dune grasses. Species pairs follow.
     float across = int(id%3)-1, t = (id/3)*.25;
     float layer = anchor.w;
     float2 local = anchor.xz-float2(eyeX,0);
     float y = anchor.y-altitude+t*shape.y;
-    float breeze = sin(2*chop+detail.z)+.43*sin(3*swell+detail.z*1.7);
+    // Sample a delayed gust at the common crown for the slower trunk.
+    // Its tip and every attached frond inherit exactly the same motion.
+    if (support.z > 0) {
+        float2 crown = support.xy+float2(0,tileZ);
+        float2 push = windLoad(windAt(crown+.48*air.xy,air));
+        local += push*support.z*(layer == 0 ? beam(t) : 1);
+    }
     float3 dusk;
     Plant o = (Plant)0;
     o.clearance = 1;
@@ -470,41 +515,62 @@ Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
         o.stem = float2(across*(radius+pad),radius);
         local += right*o.stem.x;
         dusk = float3(.123,.084,.056);
-    } else if (layer <= 4) {
-        float2 side = normalize(float2(-shape.w,shape.z));
-        local += t*shape.zw+side*(across*shape.x);
-        y += 4*t*(1-t)*detail.x-abs(across)*shape.x*.68;
-        local.x += .093*t*t*breeze;
-        dusk = float3(.094,.135,.062);
     } else {
-        // Leave the roots in place and spread the tops into depth when
-        // seen from above, so low clumps retain a footprint during climbs.
-        float2 facing = normalize(local);
-        local += float2(facing.y,-facing.x)*(across*shape.x);
-        float footprint = t*.68*saturate(-y*.085);
-        if (detail.x < 0) {
-            footprint += detail.x*(1-abs(across))*(1-t);
-            footprint += .19*across*sin(detail.z);
+        float2 base = anchor.xz+float2(0,tileZ);
+        float2 velocity = windAt(base+.12*air.xy,air);
+        float2 push = windLoad(velocity);
+        float phase = detail.z;
+        float flick = .65*sin(rustle+phase-1.6*t+.84*across)
+                    + .35*sin(flutter+2.7*phase-3.1*t-1.2*across);
+        float flutterLoad = flick*min(1.5,length(velocity)*.2);
+        if (layer <= 4) {
+            float2 side = normalize(float2(-shape.w,shape.z));
+            // Frond masks run along texture x. Bend perpendicular to the
+            // midrib, with a distributed load and a free, twisting tip.
+            o.uv = o.uv.yx;
+            float3 axis = normalize(float3(shape.zw,shape.y));
+            float3 force = float3(push,0);
+            float3 bend = (force-axis*dot(force,axis))*support.w;
+            bend *= t*t*(6-4*t+t*t)/3;
+            local += t*shape.zw+side*(across*shape.x)+bend.xy;
+            y += 4*t*(1-t)*detail.x-abs(across)*shape.x*.68+bend.z;
+            y += shape.x*t*(.065+.11*abs(across))*flutterLoad;
+            dusk = float3(.094,.135,.062);
+        } else {
+            // Leave the roots in place and spread the tops into depth when
+            // seen from above, so low clumps retain a footprint during climbs.
+            float2 facing = normalize(local);
+            local += float2(facing.y,-facing.x)*(across*shape.x);
+            float footprint = t*.68*saturate(-y*.085);
+            if (detail.x < 0) {
+                footprint += detail.x*(1-abs(across))*(1-t);
+                footprint += .19*across*sin(detail.z);
+            }
+            local += facing*(shape.x*footprint);
+            bool tropical = layer > 12;
+            bool grass = layer > 8 && !tropical;
+            float sway = tropical ? abs(shape.w) : (grass ? .044 : .027);
+            if (tropical && shape.w < 0) o.uv.x = 1-o.uv.x;
+            float flex = t;
+            if (detail.x < 0) {
+                // Follow the slope across the tuft and feather its contact
+                // with the ground before the depth test cuts into the leaves.
+                float4 p = coastline.SampleLevel(wrapLinear,(coastZ+local.y+.5)/8192,0);
+                float cape = capeAt(p);
+                float inland = local.x+eyeX-p.x+3.2*cape;
+                float ground = islandHeight(inland,p,cape);
+                float burial = tropical ? .0625 : (grass ? .21 : .29);
+                y += (ground-anchor.y)*(1-t)-shape.y*burial;
+                o.clearance = (y+altitude-ground)/shape.y;
+                flex = saturate(o.clearance/(1-burial));
+            }
+            float response = beam(flex);
+            float2 crosswind = float2(-velocity.y,velocity.x)*.2;
+            local += response*((support.w+sway)*push + .48*sway*crosswind*flutterLoad);
+            y += response*sway*(.37*flutterLoad-.23*dot(push,push));
+            dusk = grass ? float3(.177,.168,.088) : float3(.084,.126,.066);
+            if (tropical) dusk = lerp(float3(.047,.112,.087),float3(.136,.161,.064),shape.z);
         }
-        local += facing*(shape.x*footprint);
-        bool tropical = layer > 12;
-        bool grass = layer > 8 && !tropical;
-        float sway = tropical ? abs(shape.w) : (grass ? .044 : .027);
-        local.x += sway*t*t*breeze;
-        if (tropical && shape.w < 0) o.uv.x = 1-o.uv.x;
-        if (detail.x < 0) {
-            // Follow the slope across the tuft and feather its contact
-            // with the ground before the depth test cuts into the leaves.
-            float4 p = coastline.SampleLevel(wrapLinear,(coastZ+local.y+.5)/8192,0);
-            float cape = capeAt(p);
-            float inland = local.x+eyeX-p.x+3.2*cape;
-            float ground = islandHeight(inland,p,cape);
-            float burial = tropical ? .0625 : (grass ? .21 : .29);
-            y += (ground-anchor.y)*(1-t)-shape.y*burial;
-            o.clearance = (y+altitude-ground)/shape.y;
-        }
-        dusk = grass ? float3(.177,.168,.088) : float3(.084,.126,.066);
-        if (tropical) dusk = lerp(float3(.047,.112,.087),float3(.136,.161,.064),shape.z);
     }
     float x = dot(local,float2(yawCos,-yawSin));
     float z = dot(local,float2(yawSin,yawCos));

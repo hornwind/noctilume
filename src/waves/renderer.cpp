@@ -20,8 +20,13 @@ struct SeaState {
     float primary, secondary, ripple, level;
 };
 
+struct Wind {
+    float x, z, u, v;
+};
+
 struct Step {
     SeaState waves;
+    Wind air;
     int row, shift, initialize, padding;
 };
 
@@ -29,12 +34,14 @@ struct Parameters {
     float aspect, altitude, pitchSin, pitchCos;
     float eyeX, yawSin, yawCos, daylight;
     float coastZ, tileZ, seedX, seedY;
-    float swell, chop, skyGlow, band;
-    float drift, wash, wind, curtain;
+    float rustle, flutter, skyGlow, band;
+    float rippleX, rippleZ, clouds, curtain;
     float columnsPerRow, rowCount, rowOffset, previousOffset;
     SeaState waves;
+    Wind air;
     float blend, gridStart, pixelAngle, padding;
 };
+static_assert(sizeof(Step) == 48 && sizeof(Parameters) == 144);
 
 uint32_t mixBits(uint32_t x) {
     x ^= x >> 16;
@@ -188,6 +195,24 @@ SeaState seaState(double seconds) {
     return {angle(4.9),angle(7.3),angle(2.85),.033f+.006f*std::sin(angle(31.))};
 }
 
+// Onshore breeze in m/s. Integrate the changing velocity analytically so
+// gusts and wavelets never jump when the wind turns or the flight seeks.
+struct Weather {
+    Wind air;
+    float rippleX, rippleZ;
+};
+
+Weather weatherAt(double seconds, uint32_t seed) {
+    const double a = tau*(std::fmod(seconds/37.,1.)+unit(seed+3));
+    const double b = tau*(std::fmod(seconds/17.,1.)+unit(seed+4));
+    const double c = tau*(std::fmod(seconds/29.,1.)+unit(seed+5));
+    const double x = 4.5*seconds - (1.3*37*std::cos(a)+.55*17*std::cos(b))/tau;
+    const double z = 1.1*seconds - 1.05*29*std::cos(c)/tau;
+    Wind air{float(4.5+1.3*std::sin(a)+.55*std::sin(b)),float(1.1+1.05*std::sin(c)),
+             float(unit(seed+6)-std::fmod(x/256.,1.)),float(unit(seed+7)-std::fmod(z/256.,1.))};
+    return {air,float(std::remainder(.12*x,256.)),float(std::remainder(.12*z,256.))};
+}
+
 Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::ViewState& state) {
     // Reduce phases before conversion to float. All spatial harmonics meet
     // across the 8192 m origin shift, and texture motion wraps in whole tiles.
@@ -208,12 +233,13 @@ Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::View
     const float gridStart = .28f*cruise;
     const float altitude = clearTerrain(cruise,x,z,aspect,pitch,gridStart);
     const float daylight = std::clamp(.46f + .64f*std::cos(phase(480.)),0.f,1.f);
+    const Weather weather = weatherAt(seconds,seed);
     return {aspect,altitude,std::sin(pitch),std::cos(pitch),
             x,std::sin(yaw),std::cos(yaw),daylight*daylight*(3-2*daylight),
             float(z),float(std::fmod(z,256.)),unit(seed+1),unit(seed+2),
-            phase(14.7),phase(6.3),phase(53.),phase(137.),
-            float(cycle(184.)),float(cycle(119.)),float(cycle(720.)),float(cycle(183.)),
-            float(columns),float(rows),offset(state.row),offset(state.previousRow),seaState(seconds),
+            phase(.91),phase(.43),phase(53.),phase(137.),
+            weather.rippleX,weather.rippleZ,float(cycle(720.)),float(cycle(183.)),
+            float(columns),float(rows),offset(state.row),offset(state.previousRow),seaState(seconds),weather.air,
             float(1.+seconds*ticksPerSecond-double(state.tick)),gridStart,0,0};
 }
 }
@@ -309,6 +335,7 @@ Coast::Coast() {
     context->PSSetSamplers(0,1,sampler.GetAddressOf());
     context->CSSetShader(surf.Get(),nullptr,0);
     context->CSSetConstantBuffers(1,1,step.GetAddressOf());
+    context->CSSetShaderResources(0,1,noise.GetAddressOf());
     context->CSSetShaderResources(1,1,profile.GetAddressOf());
     context->CSSetSamplers(0,1,sampler.GetAddressOf());
 }
@@ -340,7 +367,7 @@ void Coast::advanceSurf(ViewState& state, double seconds, uint32_t seed) {
         state.row = int(route(time,seed)*cellsPerMeter);
         const int shift = initialize ? 0 : (state.row-state.previousRow+int(length)*cellsPerMeter)
                                          % (int(length)*cellsPerMeter);
-        const Step params{seaState(time),state.row,shift,int(initialize),0};
+        const Step params{seaState(time),weatherAt(time,seed).air,state.row,shift,int(initialize),0};
         context->UpdateSubresource(step.Get(),0,nullptr,&params,0,0);
         context->CSSetShaderResources(2,1,state.current.read.GetAddressOf());
         context->CSSetUnorderedAccessViews(0,1,state.next.write.GetAddressOf(),nullptr);
