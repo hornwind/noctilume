@@ -1,32 +1,68 @@
 #include "renderer.h"
+#include "flora/broadleaves.h"
+#include "flora/palms.h"
+#include "flora/groundcover.h"
 #include <waves_plant.h>
 #include <waves_foliage.h>
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <vector>
+#include <iterator>
 
 namespace {
-constexpr float turn = 6.2831853f;
+using namespace flora;
 constexpr int span = 16, blocks = 32, loop = 8192/span;
 constexpr int trees = 40, shrubs = 16*4, grasses = 36*6;
 constexpr int maxParts = trees*14 + shrubs + grasses;
-constexpr int variants = 4, side = 256;
+constexpr int variants = 4;
+constexpr int baseLayers = 3*variants, forms = 2;
+
+struct Species {
+    void (*paint)(Mask&, Random&);
+    float height, aspect, warmth, sway;
+};
+
+// Full card height in metres, width/height, leaf tint and wind displacement.
+// Each pair of masks shares a growth habit but has independent architecture.
+enum Kind { Banana, Taro, Monstera, Pineapple, Fan, Fishtail, Nest, Fern, Xanadu, Pennywort, DefaultCover };
+constexpr Species species[] = {
+    {banana,     4.70f, .94f,.57f,.088f},
+    {elephantEar,2.40f,1.16f,.24f,.050f},
+    {monstera,   1.90f,1.28f,.13f,.032f},
+    {pineapple,   .91f,1.48f,.80f,.016f},
+    {fanPalm,    3.30f, .94f,.52f,.054f},
+    {fishtail,   4.30f, .81f,.34f,.074f},
+    {birdsNest,  1.05f,1.42f,.63f,.033f},
+    {swordFern,   .79f,1.86f,.47f,.045f},
+    {xanadu,     1.28f,1.58f,.29f,.031f},
+    {pennywort,   .24f,3.60f,.68f,.009f}
+};
+static_assert(std::size(species) == DefaultCover);
+
+// Keep exposed sand grassy. Behind the strand, adjoining drifts share
+// a preference for moisture but choose their own dominant species.
+Kind colony(Random& r, bool grass, float x, float wet) {
+    const float pick = r.next();
+    if (grass) {
+        const float inland = std::clamp((x-9.f)/6.f,0.f,1.f);
+        if (pick > .18f+.36f*inland+.18f*wet) return DefaultCover;
+        if (r.next() > wet+.12f*inland) return Pineapple;
+        const float choice = r.next();
+        return choice < .30f ? Pennywort : choice < .72f ? Fern : Nest;
+    }
+    if (pick > .72f) return DefaultCover;
+    if (x < 14 || r.next() < .42f) {
+        const float choice = r.next();
+        return choice < .34f ? Xanadu : choice < .70f ? Monstera : Taro;
+    }
+    if (r.next() < .55f*wet) return Banana;
+    return r.next() < .54f ? Fan : Fishtail;
+}
 
 uint32_t mix(uint32_t x) {
     x = (x^(x>>16))*0x7feb352du;
     x = (x^(x>>15))*0x846ca68bu;
     return x^(x>>16);
 }
-
-struct Random {
-    uint32_t state;
-    float next() {
-        state = state*1664525u+1013904223u;
-        return (state>>8)*(1.f/16777216.f);
-    }
-    float range(float a, float b) { return a+(b-a)*next(); }
-};
 
 // Periodic value noise in shore coordinates. Both levels vary across the
 // strand as well as along it, so gaps in one stand reveal a different layer.
@@ -82,63 +118,6 @@ Site site(uint32_t seed, int block, int i) {
     Random rng{key};
     return {span*rng.next(),rng.range(9.8f,43.f),rng.next(),key};
 }
-
-// Rasterize tapered leaves into isolated array slices once at startup.
-// Store premultiplied light and coverage so mip filtering conserves both.
-struct Mask {
-    std::vector<uint32_t> pixels = std::vector<uint32_t>(side*side);
-
-    void leaf(float x0, float y0, float x1, float y1, float radius, float light) {
-        const float dx = x1-x0, dy = y1-y0;
-        const float inv = 1.f/std::max(.001f,dx*dx+dy*dy);
-        const int right = std::min(side-2,int(std::max(x0,x1)+radius+1));
-        const int top = std::min(side-2,int(std::max(y0,y1)+radius+1));
-        const uint32_t color = 0xff000000u | unsigned(255*std::clamp(light,0.f,1.f));
-        for (int y = std::max(1,int(std::min(y0,y1)-radius)); y <= top; ++y) {
-            for (int x = std::max(1,int(std::min(x0,x1)-radius)); x <= right; ++x) {
-                const float t = ((x-x0)*dx+(y-y0)*dy)*inv;
-                const float d = (x-x0)*dy-(y-y0)*dx;
-                if (d*d*inv < 4*radius*radius*t*(1-t)) pixels[y*side+x] = color;
-            }
-        }
-    }
-
-    void frond(Random& r) {
-        leaf(3,128,251,128,5,.82f);
-        for (int i = 0; i < 32; ++i) {
-            const float t = (i+.5f)/32, x = 7+202*t;
-            const float reach = 103*std::sin(2.94f*std::sqrt(t));
-            for (float sign : {-1.f,1.f}) {
-                leaf(x,128-sign*4,x+r.range(20,41),128+sign*reach*r.range(.78f,1.14f),
-                     r.range(2.6f,6.1f),r.range(.46f,1));
-            }
-        }
-    }
-
-    void crown(Random& r) {
-        for (int i = 0; i < 68; ++i) {
-            const float angle = turn*r.next(), radius = 89*std::sqrt(r.next());
-            const float x = 128+radius*std::cos(angle), y = 124+radius*std::sin(angle);
-            const float tone = (.35f+.0022f*y)*r.range(.76f,1.17f);
-            leaf(x-22,y-12,x+22,y+13,20,tone*.83f);
-            for (int j = 0; j < 26; ++j) {
-                const float a = turn*r.next(), len = r.range(17,35);
-                leaf(x,y,x+len*std::cos(a),y+len*std::sin(a),r.range(3,9),tone*r.range(.73f,1.29f));
-            }
-        }
-    }
-
-    void grass(Random& r) {
-        for (int i = 0; i < 10; ++i) {
-            const float root = r.range(53,203), height = r.range(116,242);
-            for (int j = 0; j < 13; ++j) {
-                const float lean = r.range(-61,61);
-                leaf(root+r.range(-10,10),3,std::clamp(root+lean,4.f,251.f),
-                     height*r.range(.54f,1)-std::abs(lean)*.5f,r.range(1.7f,4.7f),r.range(.44f,1));
-            }
-        }
-    }
-};
 }
 
 struct Vegetation {
@@ -232,18 +211,43 @@ struct Vegetation {
             const int count = grass ? 6 : 4;
             for (int i = 0; i < (grass ? grasses : shrubs)/count; ++i) {
                 const float z = span*r.next();
-                const float x = grass ? r.range(8.9f,18.5f) : r.range(11.1f,26.f);
+                // Most shrubs fringe the beach. A few drifts reach under
+                // the canopy, visible through gaps and on higher passes.
+                const float x = grass ? r.range(8.9f,18.5f) : r.range(11.1f,i%4 ? 26.f : 41.f);
                 const float wet = cover(z,x);
                 if (r.next() > .47f+.66f*wet) continue;
                 const float scale = r.range(.64f,1.34f)*(.79f+.46f*wet);
                 const int n = 2+int((count-1)*r.next());
+                const Kind dominant = colony(r,grass,x,wet);
                 for (int j = 0; j < n; ++j) {
                     const float dz = r.range(-2.4f,2.4f), dx = r.range(-1.6f,1.6f);
                     const float size = scale*r.range(.59f,1.31f);
-                    Part* tuft = plant(z+dz,x+dx,2.2f*size,grass ? 78.f : 155.f);
-                    tuft->layer = float(1+(grass ? 2 : 1)*variants+int(variants*r.next()));
-                    tuft->width = size*(grass ? .69f : 1.48f);
-                    tuft->height = size*(grass ? r.range(.42f,.93f) : r.range(1.47f,2.86f));
+                    // Let smaller neighbours fill in around a tall specimen.
+                    Kind kind = dominant;
+                    if (j && kind != DefaultCover) {
+                        if (species[kind].height > 3 && (j >= 2 || r.next() < .65f))
+                            kind = r.next() < wet ? Monstera : Xanadu;
+                        else if (r.next() < .24f) kind = DefaultCover;
+                    }
+                    Part* tuft;
+                    if (kind == DefaultCover) {
+                        tuft = plant(z+dz,x+dx,2.2f*size,grass ? 78.f : 155.f);
+                        tuft->layer = float(1+(grass ? 2 : 1)*variants+int(variants*r.next()));
+                        tuft->width = size*(grass ? .69f : 1.48f);
+                        tuft->height = size*(grass ? r.range(.42f,.93f) : r.range(1.47f,2.86f));
+                    } else {
+                        const Species& s = species[kind];
+                        const float h = s.height*std::clamp(size,.54f,1.38f);
+                        const float w = h*.5f*s.aspect*r.range(.88f,1.12f);
+                        tuft = plant(z+dz,x+dx,1.5f*w+.16f,grass ? 78.f : 155.f);
+                        tuft->layer = float(1+baseLayers+forms*kind+int(forms*r.next()));
+                        tuft->width = w;
+                        tuft->height = h;
+                        // Ground cards have no trunk lean. Reuse those two
+                        // components for leaf tint and signed sway (mirror).
+                        tuft->dx = s.warmth+r.range(-.10f,.10f);
+                        tuft->dz = r.next() < .5f ? -s.sway : s.sway;
+                    }
                     // Negative bend marks ground cover and sets the depth
                     // of its curved footprint as a fraction of half-width.
                     tuft->bend = -.24f-.24f*(dz+2.4f)/4.8f;
@@ -293,9 +297,9 @@ void Coast::preparePlants() {
 
     D3D11_TEXTURE2D_DESC texture{};
     texture.Width = texture.Height = side;
-    texture.ArraySize = 3*variants;
+    texture.ArraySize = baseLayers+forms*UINT(std::size(species));
     texture.SampleDesc.Count = 1;
-    texture.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    texture.Format = DXGI_FORMAT_R8G8_UNORM;
     texture.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     texture.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
     Ptr<ID3D11Texture2D> masks;
@@ -305,12 +309,16 @@ void Coast::preparePlants() {
     Mask mask;
     Random rng{17};
     for (UINT i = 0; i < texture.ArraySize; ++i) {
-        std::fill(mask.pixels.begin(),mask.pixels.end(),0u);
+        std::fill(mask.pixels.begin(),mask.pixels.end(),uint16_t{});
         if (i < variants) mask.frond(rng);
         else if (i < 2*variants) mask.crown(rng);
-        else mask.grass(rng);
+        else if (i < baseLayers) mask.grass(rng);
+        else {
+            Random form{mix(i+5329u)};
+            species[(i-baseLayers)/forms].paint(mask,form);
+        }
         context->UpdateSubresource(masks.Get(),D3D11CalcSubresource(0,i,texture.MipLevels),
-                                   nullptr,mask.pixels.data(),side*4,0);
+                                   nullptr,mask.pixels.data(),side*sizeof(uint16_t),0);
     }
     context->GenerateMips(leaves.Get());
     context->PSSetShaderResources(4,1,leaves.GetAddressOf());

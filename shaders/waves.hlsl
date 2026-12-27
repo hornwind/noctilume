@@ -434,7 +434,7 @@ float4 shadeMain(Surface input) : SV_Target {
     return float4(color*color + light*(1-haze),1);
 }
 
-Texture2DArray<float4> leaves : register(t4);
+Texture2DArray<float2> leaves : register(t4);
 
 struct Plant {
     float4 position : SV_Position;
@@ -448,8 +448,8 @@ struct Plant {
 
 Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
                 float4 detail : TEXCOORD1, uint id : SV_VertexID) {
-    // Layer 0 is an analytic stem. The three sets of four filtered masks
-    // are palm fronds, broadleaf crowns (also shrubs), and beach grasses.
+    // Layer 0 is an analytic stem. Layers 1–12 are four masks each for
+    // fronds, broadleaf crowns and dune grasses. Species pairs follow.
     float across = int(id%3)-1, t = (id/3)*.25;
     float layer = anchor.w;
     float2 local = anchor.xz-float2(eyeX,0);
@@ -487,7 +487,11 @@ Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
             footprint += .19*across*sin(detail.z);
         }
         local += facing*(shape.x*footprint);
-        local.x += (layer > 8 ? .044 : .027)*t*t*breeze;
+        bool tropical = layer > 12;
+        bool grass = layer > 8 && !tropical;
+        float sway = tropical ? abs(shape.w) : (grass ? .044 : .027);
+        local.x += sway*t*t*breeze;
+        if (tropical && shape.w < 0) o.uv.x = 1-o.uv.x;
         if (detail.x < 0) {
             // Follow the slope across the tuft and feather its contact
             // with the ground before the depth test cuts into the leaves.
@@ -495,10 +499,12 @@ Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
             float cape = capeAt(p);
             float inland = local.x+eyeX-p.x+3.2*cape;
             float ground = islandHeight(inland,p,cape);
-            y += (ground-anchor.y)*(1-t)-shape.y*(layer > 8 ? .21 : .29);
+            float burial = tropical ? .0625 : (grass ? .21 : .29);
+            y += (ground-anchor.y)*(1-t)-shape.y*burial;
             o.clearance = (y+altitude-ground)/shape.y;
         }
-        dusk = layer > 8 ? float3(.177,.168,.088) : float3(.084,.126,.066);
+        dusk = grass ? float3(.177,.168,.088) : float3(.084,.126,.066);
+        if (tropical) dusk = lerp(float3(.047,.112,.087),float3(.136,.161,.064),shape.z);
     }
     float x = dot(local,float2(yawCos,-yawSin));
     float z = dot(local,float2(yawSin,yawCos));
@@ -519,8 +525,8 @@ float4 foliageMain(Plant input) : SV_Target {
         alpha = saturate(edge.x)-saturate(edge.y);
         light = alpha*(.83-.27*input.uv.x);
     } else {
-        float4 mask = leaves.Sample(wrapLinear,float3(input.uv,input.layer-1));
-        alpha = mask.a;
+        float2 mask = leaves.Sample(wrapLinear,float3(input.uv,input.layer-1));
+        alpha = mask.g;
         light = mask.r;
     }
     // Both channels already contain coverage. Reduce the contrast of the
