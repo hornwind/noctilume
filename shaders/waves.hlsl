@@ -16,6 +16,8 @@ cbuffer Flight : register(b0) {
     float frameBlend, gridStart, pixelAngle;
     Wisp wisps[12];
     uint4 lightStrips[6];
+    float4 artifact; // World x, eye-relative z, light radius and intensity.
+    float4 burial;   // Grip axis, mound weight and exposed grip weight.
 };
 cbuffer Step : register(b1) {
     float4 stepClock;
@@ -377,6 +379,11 @@ Surface surfaceMain(uint id : SV_VertexID) {
     float dry = smoothstep(2.7,3.8,-d)*(1-smoothstep(5.8,7.2,-d));
     [branch] if (dry > 0) {
         float deposit = sediment.SampleLevel(wrapLinear,driftUV,lod+4).r-.5;
+        [branch] if (burial.z > 0) {
+            float2 q = (float2(uv.x,local.y)-artifact.xy)/artifact.z;
+            // Raise an occasional drift within the existing clearance bound.
+            deposit = lerp(deposit,.5,burial.z*exp2(-1.75*dot(q,q)));
+        }
         land += .10*dry*deposit;
     }
     float y = max(land,height)-altitude;
@@ -392,9 +399,77 @@ Surface surfaceMain(uint id : SV_VertexID) {
     return o;
 }
 
+// Coordinates in shell radii. Fade the ridges before the silhouette so
+// narrow grooves do not flicker on the receding side of the beach.
+float3 seashell(float3 sand, float2 q, float2 delta, float aa, uint kind, float tone, float grain) {
+    float fine = 1-smoothstep(.055,.18,aa);
+    float3 ivory = float3(1.86,1.76,1.53);
+    float3 pigment = lerp(float3(1.54,.81,.62),float3(1.24,1.26,1.49),tone);
+    float3 shell;
+    float edge;
+    [branch] if (kind == 0) {
+        // Scallop. The ribs radiate from a narrow hinge and flute the lip.
+        float2 fan = float2(q.x,q.y+.74);
+        float r = length(fan);
+        float rib = cos(32*atan2(fan.x,max(.01,fan.y)))*fine*smoothstep(.16,.68,r);
+        float rim = r-1.58-.035*rib;
+        float side = .74*abs(fan.x)-.67*fan.y-.045;
+        float hinge = max(abs(q.x)-.28,abs(fan.y-.09)-.085);
+        edge = min(max(rim,side),hinge);
+        shell = lerp(pigment,ivory,.27+.6*smoothstep(1.21,1.56,r))*(.91+.21*rib);
+    } else if (kind == 1) {
+        // Moon snail. One continuous seam curls out from an off-centre apex.
+        float2 whorl = q+float2(.14,-.07);
+        float r = max(.001,length(whorl));
+        float phase = 16*r-atan2(whorl.y,whorl.x+.00001);
+        float groove = .5+.5*cos(phase);
+        edge = length(q*float2(1.02,1.19))-.94;
+        shell = lerp(ivory,float3(.84,.59,.39),.18+.36*tone)
+              * (1-.52*fine*groove*groove*groove+.13*fine*sin(phase));
+    } else if (kind == 2) {
+        // Auger. A pointed spire widens in steps towards the open end.
+        float u = q.x+1;
+        float turn = 22*sqrt(max(.001,u))+.92*q.y;
+        float ridge = fine*cos(turn);
+        float width = .245*u*(1+.11*ridge);
+        float cap = length(float2(max(0,q.x-.53),q.y))-.48;
+        edge = max(abs(q.y)-width,cap);
+        float mouth = length((q-float2(.69,-.09))*float2(4.7,7.5));
+        shell = lerp(ivory,pigment,.43+.38*ridge)*(1-.59*(1-smoothstep(.44,1+5*aa,mouth)));
+    } else {
+        // Cowrie underside. Paired teeth border a winding dark slit.
+        float seam = abs(q.y+.073*sin(4*q.x));
+        float teeth = fine*cos(37*q.x);
+        float slit = 1-smoothstep(.025,.085+aa,seam+.015*teeth);
+        edge = length(q*float2(1,1.53))-.93+.08*q.x*q.x;
+        shell = lerp(ivory,pigment,smoothstep(.22,.62,seam))
+              * (1-.68*slit+.16*teeth*bell(seam*4));
+    }
+    float mask = 1-smoothstep(-.62*aa,.62*aa,edge+.035*grain);
+    float shadow = (1-smoothstep(0,.24+aa,edge))*saturate(.49+.43*delta.x-.32*delta.y);
+    float light = .81-.23*delta.x+.19*delta.y+.12*grain;
+    float3 tint = lerp(1-.48*shadow,shell*light,mask);
+    float fade = (1-smoothstep(.46,1.14,aa))*(1-smoothstep(1.48,1.85,length(delta)));
+    return sand*lerp(1,tint,fade);
+}
+
+float3 pebble(float3 sand, float2 q, float2 delta, float aa, uint shape, float tone, float grain) {
+    q.y *= 1.06+.11*shape;
+    q.x += .13*q.y*q.y;
+    float r = length(q);
+    float mask = 1-smoothstep(1-.65*aa,1+.65*aa,r);
+    float shadow = bell(length(delta-float2(.38,-.24))*1.13)
+                 * (1-smoothstep(1.2,1.75,length(delta)));
+    float facing = saturate(.53-.40*delta.x+.32*delta.y-.21*r*r);
+    float3 stone = lerp(float3(.41,.44,.49),float3(1.13,1.05,.94),tone)
+                 * (.60+.70*facing+.17*grain);
+    float3 tint = lerp(1-.48*shadow,stone,mask);
+    return sand*lerp(1,tint,1-smoothstep(.55,1.35,aa));
+}
+
 // One sparse candidate per square metre. Keep the sub-cell position in
 // local coordinates, and wrap only the integer address at the route seam.
-float3 pebble(float3 sand, float2 uv, float pixel, float grain) {
+float3 beachObjects(float3 sand, float2 uv, float pixel, float grain) {
     float2 p = uv + seed;
     int2 cell = int2(floor(p));
     cell.y = (cell.y + int(round(coastZ-tileZ))) & 8191;
@@ -402,30 +477,42 @@ float3 pebble(float3 sand, float2 uv, float pixel, float grain) {
     h = (h ^ (h >> 16))*0x7feb352du;
     h = (h ^ (h >> 15))*0x846ca68bu;
     h ^= h >> 16;
-    [branch] if ((h & 15u) == 0) {
+    uint candidate = h & 15u;
+    [branch] if (candidate <= 1) {
         float2 centre = .15 + (.70/63)*float2((h>>4)&63u,(h>>10)&63u);
-        float radius = .025 + .004*((h>>16)&15u);
+        float radius = candidate == 0 ? .025 + .004*((h>>16)&15u) : .035 + .003*((h>>16)&15u);
         float2 delta = (frac(p)-centre)/radius;
-        float angle = (h>>20 & 31u)*.09817477;
-        float s,c;
-        sincos(angle,s,c);
-        float2 axis = float2(c,s);
-        float2 q = float2(dot(delta,axis),dot(delta,float2(-s,c)));
-        q.y *= 1.06+.11*((h>>25)&7u);
-        q.x += .13*q.y*q.y;
-        float r = length(q);
-        float aa = max(.08,pixel/radius);
-        float mask = 1-smoothstep(1-.65*aa,1+.65*aa,r);
-        float shadow = bell(length(delta-float2(.38,-.24))*1.13)
-                     * (1-smoothstep(1.2,1.75,length(delta)));
-        float tone = (h>>28)/15.;
-        float facing = saturate(.53-.40*delta.x+.32*delta.y-.21*r*r);
-        float3 stone = lerp(float3(.41,.44,.49),float3(1.13,1.05,.94),tone)
-                     * (.60+.70*facing+.17*grain);
-        float3 tint = lerp(1-.48*shadow,stone,mask);
-        sand *= lerp(1,tint,1-smoothstep(.55,1.35,aa));
+        [branch] if (dot(delta,delta) <= 4) {
+            float angle = (h>>20 & 31u)*(candidate == 0 ? .09817477 : .19634954);
+            float s,c;
+            sincos(angle,s,c);
+            float2 q = float2(dot(delta,float2(c,s)),dot(delta,float2(-s,c)));
+            float tone = (h>>28)/15.;
+            float aa = pixel/radius;
+            [branch] if (candidate == 0)
+                sand = pebble(sand,q,delta,max(.08,aa),(h>>25)&7u,tone,grain);
+            else
+                sand = seashell(sand,q,delta,max(.02,aa),(h>>25)&3u,tone,grain);
+        }
     }
     return sand;
+}
+
+// A short wrap and a tarnished end cap just breaking the surface. Sand
+// covers the cut end, and the whole detail fades below the pixel footprint.
+float3 buriedGrip(float3 sand, float2 delta, float pixel, float grain) {
+    float2 p = float2(dot(delta,burial.xy),dot(delta,float2(-burial.y,burial.x)));
+    float aa = max(.002,pixel);
+    float cap = 1-smoothstep(.021-aa,.021+aa,abs(p.x-.081));
+    float edge = max(abs(p.y)-(.021+.010*cap),abs(p.x)-.105);
+    float mask = 1-smoothstep(-aa,aa,edge);
+    float reveal = smoothstep(-.105,.008,p.x+.038*(grain-.5));
+    float bands = cos(320*(p.x+.28*p.y))*(1-smoothstep(.004,.012,aa));
+    float facing = saturate(.62-17*p.y);
+    float3 leather = float3(.46,.31,.23)*(.76+.50*facing+.15*bands);
+    float3 brass = float3(1.42,.97,.42)*(.51+.96*facing);
+    float3 tint = lerp(leather,brass,cap);
+    return sand*lerp(1,tint,mask*reveal*burial.w*(1-smoothstep(.017,.048,pixel)));
 }
 
 float3 beachColor(Surface input, float grazing, float water, float grain) {
@@ -445,7 +532,7 @@ float3 beachColor(Surface input, float grazing, float water, float grain) {
     float grassLine = 11.6 + 4*input.beach.z + 5.1*broad + 3.8*field.x + 1.65*field.y;
     float cover = smoothstep(grassLine,grassLine+3.1,-d);
     // Measure the long axis of the pixel on the ground before branching.
-    // Smooth out subpixel grains and stones even at grazing angles.
+    // Smooth out subpixel grains, stones and shells even at grazing angles.
     float2 uv = input.uv.xy;
     float2 dx = ddx(uv), dy = ddy(uv);
     float pixel = sqrt(max(dot(dx,dx),dot(dy,dy)));
@@ -463,7 +550,20 @@ float3 beachColor(Surface input, float grazing, float water, float grain) {
         float relief = .16*drift.x + .32*drift.y + .12*fine.x + .24*fine.y;
         float detail = (.42+.63*shelter)*relief + (.32+.14*field.y)*(grain-.5);
         sand *= 1 + (1-.60*slick)*detail;
-        [branch] if (pixel < .115) sand = pebble(sand,uv,pixel,grain-.5);
+        [branch] if (pixel < .115) sand = beachObjects(sand,uv,pixel,grain-.5);
+        [branch] if (artifact.w > 0) {
+            float2 delta = float2(uv.x,input.view.z)-artifact.xy;
+            float r2 = dot(delta,delta)/(artifact.z*artifact.z);
+            [branch] if (r2 < 6) {
+                // Pick out the seaward slope even when a low mound spans
+                // less than one row of the projected terrain grid.
+                sand *= 1-.46*burial.z*(delta.x/artifact.z)*exp2(-1.75*r2);
+                float glow = artifact.w*exp2(-1.65*r2)*(.78+.44*grain+.36*detail);
+                sand += float3(1,.51,.14)*glow;
+                [branch] if (burial.w > 0 && pixel < .048 && r2 < .11)
+                    sand = buriedGrip(sand,delta,pixel,grain);
+            }
+        }
     }
     float3 scrub = lerp(float3(.016,.029,.031),float3(.108,.109,.063),daylight);
     return lerp(sand,scrub*(.94+.36*broad+.21*field.x+.15*field.y),cover);
@@ -611,11 +711,21 @@ Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
     if (layer < 0) {
         // A camera-facing patch at the source's depth. The ordinary plant
         // sort interleaves its additive light with premultiplied leaf masks.
-        Wisp w = wisps[uint(shape.x)];
         float x = dot(local,float2(yawCos,-yawSin));
         float z = dot(local,float2(yawSin,yawCos));
         o.position = project(x,y,z);
         o.uv = float2(across,2*t-1);
+        if (layer == -2) {
+            float pixel = pixelAngle*max(.6,o.position.w);
+            float radius = max(shape.x,2.4*pixel);
+            o.position.xy += o.uv*radius/float2(aspect*lens,lens);
+            float s,c;
+            sincos(shape.w,s,c);
+            o.color = float4(c,s,shape.z,detail.w*smoothstep(.65,1.8,o.position.w));
+            o.glow.xy = float2(pixel/radius,shape.x/radius);
+            return o;
+        }
+        Wisp w = wisps[uint(shape.x)];
         float radius = 1.94+.16*sin(w.tint.w*1.7);
         o.position.xy += o.uv*radius/float2(aspect*lens,lens);
         o.color = w.tint;
@@ -709,6 +819,22 @@ Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
     return o;
 }
 
+float4 sparkColor(Plant input) {
+    float2 p = input.uv;
+    float r2 = dot(p,p);
+    float2 axis = input.color.xy;
+    float2 q = float2(dot(p,axis),dot(p,float2(-axis.y,axis.x)));
+    float2 d = q*q;
+    // Broaden subpixel cores and attenuate them by the area ratio.
+    float width2 = .021 + .54*input.glow.x*input.glow.x;
+    float core = exp2(-r2/width2)*(.021/width2);
+    float rays = exp2(-min(d.x,d.y)/(.31*width2)-5.8*r2)*input.color.z;
+    float halo = exp2(-7*r2)*saturate(1-r2);
+    float3 light = float3(1,.34,.035)*(.091*halo+.35*rays)
+                 + float3(1,.76,.29)*(.64*core);
+    return float4(light*(input.color.w*input.glow.y*input.glow.y),0);
+}
+
 float4 wispColor(Plant input) {
     float2 p = input.uv;
     float r2 = dot(p,p);
@@ -744,7 +870,8 @@ float4 foliageMain(Plant input) : SV_Target {
     // procedural halo entirely, including both noise texture lookups.
     float2 du = ddx(input.uv), dv = ddy(input.uv);
     float width = max(fwidth(input.stem.x),.00001);
-    [branch] if (input.layer < 0) return wispColor(input);
+    [branch] if (input.layer == -2) return sparkColor(input);
+    [branch] if (input.layer == -1) return wispColor(input);
     float alpha, light;
     if (input.layer == 0) {
         float2 edge = (input.stem.x+float2(1,-1)*input.stem.y)/width+.5;

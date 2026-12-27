@@ -30,6 +30,11 @@ struct Step {
     int row, shift, initialize, padding;
 };
 
+struct Burial {
+    float x, z, radius, light;
+    float axisX, axisZ, mound, grip;
+};
+
 struct Parameters {
     float aspect, altitude, pitchSin, pitchCos;
     float eyeX, yawSin, yawCos, daylight;
@@ -41,8 +46,9 @@ struct Parameters {
     Wind air;
     float blend, gridStart, pixelAngle, padding;
     WispField wisps;
+    Burial artifact;
 };
-static_assert(sizeof(Step) == 48 && sizeof(Parameters) == 144+sizeof(WispField));
+static_assert(sizeof(Step) == 48 && sizeof(Parameters) == 144+sizeof(WispField)+32);
 
 uint32_t mixBits(uint32_t x) {
     x ^= x >> 16;
@@ -107,6 +113,15 @@ float islandHeight(const Shore& p, float cape, float inland) {
          + (.77f+2.35f*p.exposure)*smoothStep(foot,foot+10+15*p.shelf,inland);
 }
 
+float plantingDistance(const Shore& p, float setback) {
+    return setback+4*p.bluff;
+}
+
+// Maximum shift from the two shoreline noise samples in surfaceMain.
+float shoreWarp(const Shore& p) {
+    return .44f+1.105f*p.exposure;
+}
+
 // Bound islandHeight over each metre of the linearly sampled coastline.
 // Take the steepest possible cape, earliest dune and maximum inward warp.
 float hillTop(const Shore& a, const Shore& b, float x) {
@@ -114,7 +129,7 @@ float hillTop(const Shore& a, const Shore& b, float x) {
                   std::min(a.bluff,b.bluff),std::min(a.shelf,b.shelf)};
     const float cape = capeAt(p);
     float inland = x-p.position+3.2f*cape;
-    inland += (.44f+1.105f*p.exposure)*smoothStep(6,2,inland);
+    inland += shoreWarp(p)*smoothStep(6,2,inland);
     // Include the maximum dry-sand displacement in surfaceMain.
     return islandHeight(p,cape,inland)+.05f;
 }
@@ -299,7 +314,7 @@ Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::View
             phase(.91),phase(.43),phase(53.),phase(137.),
             weather.rippleX,weather.rippleZ,float(cycle(720.)),float(cycle(183.)),
             float(columns),float(rows),offset(state.row),offset(state.previousRow),seaState(seconds),weather.air,
-            float(1.+seconds*ticksPerSecond-double(state.tick)),gridStart,0,0,{}};
+            float(1.+seconds*ticksPerSecond-double(state.tick)),gridStart,0,0,{},{}};
 }
 
 Shore sampleShore(float along) {
@@ -310,6 +325,68 @@ Shore sampleShore(float along) {
     const float t = along-i;
     return {std::lerp(a.position,b.position,t),std::lerp(a.exposure,b.exposure,t),
             std::lerp(a.bluff,b.bluff,t),std::lerp(a.shelf,b.shelf,t)};
+}
+
+// Jitter within the middle half of each 128 m stretch. Adjacent sites are
+// at least 64 m apart, so at most one can occupy the 56 m viewing interval.
+void findArtifact(Parameters& p, ArtifactSparks& field, uint32_t seed, double seconds) {
+    constexpr int span = 128;
+    const int first = int(p.coastZ)/span;
+    for (int i = first; i <= first+1; ++i) {
+        const uint32_t key = mixBits(seed ^ (0xa5bc721du+unsigned(i)%(length/span)));
+        const float along = i*span + 32.f + 64.f*unit(key);
+        const float z = along-p.coastZ;
+        if (z <= -8 || z >= 48 || unit(key+1) < .20f) continue;
+        const Shore shore = sampleShore(along);
+        const float cape = capeAt(shore);
+        if (cape > .24f) continue;
+        // The highest still water reaches 0.039 / 0.058 m inland. Leave a
+        // small margin for the warped strand, but let waves wash over it.
+        const float waterline = .8f+shoreWarp(shore);
+        const float grass = plantingDistance(shore,Coast::grassSetback);
+        const float x = shore.position-3.2f*cape + std::lerp(waterline,grass,unit(key+2));
+        const float fade = smoothStep(-8,-2,z)*(1-smoothStep(25,48,z));
+
+        // Accessory, dagger, sword or hammer, armour. No item mesh is needed.
+        struct Size { float spread, rise; int count; };
+        constexpr Size sizes[] = {{.17f,.29f,4}, {.24f,.39f,9}, {.32f,.51f,17},
+                                  {.40f,.60f,ArtifactSparks::limit}};
+        const unsigned kind = mixBits(key+3)&3;
+        const auto size = sizes[kind];
+        const float angle = flora::turn*unit(key+4);
+        const float trace = unit(key+5);
+        const bool grip = kind == 2 && trace < .22f;
+        auto& site = p.artifact;
+        site = {x,z,.24f+size.spread,0,std::cos(angle),std::sin(angle),
+                !grip && trace > .86f ? fade : 0.f,grip ? fade : 0.f};
+
+        // Derive each birth directly from time. Reseed only while invisible,
+        // so a seek or a missed frame never needs particle history.
+        float energy = 0;
+        for (int j = 0; j < size.count; ++j) {
+            const uint32_t id = mixBits(key+47u+unsigned(j));
+            const double clock = seconds/(2.4+1.9*unit(id))+unit(id+1);
+            const double birth = std::floor(clock);
+            const float t = float(clock-birth);
+            flora::Random r{mixBits(id+uint32_t(uint64_t(birth)))};
+            const float a = flora::turn*r.next();
+            const float radius = size.spread*std::sqrt(r.next());
+            const float lift = t*(1.32f-.32f*t);
+            const float drift = .025f*t*t;
+            const float sx = x+radius*std::cos(a)+drift*p.air.x+.034f*t*std::sin(a+5*t);
+            const float dz = radius*std::sin(a)+drift*p.air.z+.030f*t*std::cos(a+4*t);
+            const float height = size.rise*r.range(.58f,1.f)*lift;
+            const float pulse = std::sin(3.141593f*t);
+            const float gleam = pulse*pulse*r.range(.55f,1.f);
+            const float rays = r.next() < .38f ? gleam*gleam : 0.f;
+            const float power = smoothStep(0,.19f,t)*(1-smoothStep(.43f,1,t))*(.36f+gleam);
+            energy += power*(1-.74f*lift);
+            field.sparks[field.count++] = {sx,height,z+dz,r.range(.045f,.084f),
+                                           fade*power,rays,a+.55f*t};
+        }
+        site.light = fade*(.036f+.15f*energy/size.count);
+        return;
+    }
 }
 }
 
@@ -327,7 +404,7 @@ float Coast::groundHeight(float along, float x) {
 void Coast::plantRoot(float along, float setback, float& x, float& y) {
     const Shore p = sampleShore(along);
     const float cape = capeAt(p);
-    const float inland = setback+4*p.bluff;
+    const float inland = plantingDistance(p,setback);
     x = p.position-3.2f*cape+inland;
     y = islandHeight(p,cape,inland);
 }
@@ -485,6 +562,8 @@ void Coast::bindGround(Surface& target, ViewState& depth) {
 void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds, uint32_t seed) {
     advanceSurf(state,seconds,seed);
     auto p = flight(aspect,seconds,seed,state);
+    ArtifactSparks sparks;
+    findArtifact(p,sparks,seed,seconds);
     const int lights = state.wisps.advance(p.wisps,*state.vegetation,seconds,seed,p.coastZ,p.daylight);
     prepareGrove(*state.vegetation,seed,p.coastZ);
     p.pixelAngle = 1.08f/target.bounds().Height;
@@ -503,5 +582,5 @@ void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds
     ID3D11ShaderResourceView* empty[2]{};
     context->VSSetShaderResources(2,2,empty);
     context->PSSetShaderResources(2,2,empty);
-    drawPlants(*state.vegetation,p.wisps,lights,p.coastZ,p.eyeX,p.altitude,p.yawSin,p.yawCos,aspect);
+    drawPlants(*state.vegetation,p.wisps,lights,sparks,p.coastZ,p.eyeX,p.altitude,p.yawSin,p.yawCos,aspect);
 }

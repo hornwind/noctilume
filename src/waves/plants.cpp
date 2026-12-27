@@ -13,6 +13,7 @@ using namespace flora;
 constexpr int span = 16, blocks = 32, loop = 8192/span;
 constexpr int trees = 40, shrubs = 16*4, grasses = 36*6;
 constexpr int maxParts = trees*14 + shrubs + grasses;
+constexpr int maxSprites = WispField::limit + ArtifactSparks::limit;
 constexpr int variants = 4;
 constexpr int baseLayers = 3*variants, forms = 2;
 
@@ -87,7 +88,7 @@ float deflection(float length, float radius, float modulus, float area, float lo
     return 15.f*area*length*length*length/(loadFactor*modulus*(turn/8)*r2*r2);
 }
 
-// Layer -1 is an emissive wisp, 0 a trunk, positive layers are leaf masks.
+// Layer -2 is a spark, -1 a wisp, 0 a trunk, positive layers are leaf masks.
 // Coordinates are relative to the patch along the route, even at the seam.
 struct Part {
     float x,y,z,layer;
@@ -131,7 +132,7 @@ Site site(uint32_t seed, int block, int i) {
 
 struct Vegetation {
     Patch patches[blocks];
-    Visible visible[blocks*(trees+shrubs+grasses)+WispField::limit];
+    Visible visible[blocks*(trees+shrubs+grasses)+maxSprites];
 
     void grow(Patch& patch, int block, uint32_t seed) {
         patch.id = block;
@@ -241,7 +242,7 @@ struct Vegetation {
                 const float z = span*r.next();
                 // Most shrubs fringe the beach. A few drifts reach under
                 // the canopy, visible through gaps and on higher passes.
-                const float x = grass ? r.range(8.9f,18.5f) : r.range(11.1f,i%4 ? 26.f : 41.f);
+                const float x = grass ? r.range(Coast::grassSetback,18.5f) : r.range(11.1f,i%4 ? 26.f : 41.f);
                 const float wet = cover(z,x);
                 if (r.next() > .47f+.66f*wet) continue;
                 const float scale = r.range(.64f,1.34f)*(.79f+.46f*wet);
@@ -302,7 +303,7 @@ void Coast::preparePlants() {
     check(device->CreateInputLayout(format,UINT(std::size(format)),waves_plant,sizeof waves_plant,&plantLayout),
           L"Create plant instance layout");
     D3D11_BUFFER_DESC desc{};
-    desc.ByteWidth = (blocks*maxParts+WispField::limit)*sizeof(Part);
+    desc.ByteWidth = (blocks*maxParts+maxSprites)*sizeof(Part);
     desc.Usage = D3D11_USAGE_DYNAMIC;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
@@ -406,11 +407,11 @@ void Coast::avoidTrees(const Vegetation& grove, float origin, float height,
     }
 }
 
-void Coast::drawPlants(Vegetation& grove, const WispField& field, int lightCount, float along, float eye,
-                       float altitude, float yawSin, float yawCos, float aspect) {
+void Coast::drawPlants(Vegetation& grove, const WispField& field, int lightCount, const ArtifactSparks& sparks,
+                       float along, float eye, float altitude, float yawSin, float yawCos, float aspect) {
     const int first = int(along/span)-5;
     int count = 0;
-    Part sprites[WispField::limit]{};
+    Part sprites[maxSprites];
     for (int i = 0; i < lightCount; ++i) {
         const auto& w = field.lights[i];
         const float x = w.x-eye;
@@ -418,6 +419,14 @@ void Coast::drawPlants(Vegetation& grove, const WispField& field, int lightCount
         sprite = {w.x,w.y,w.z,-1.f};
         sprite.width = float(i);
         grove.visible[count++] = {&sprite,1,0,x*x+w.z*w.z,1};
+    }
+    for (int i = 0; i < sparks.count; ++i) {
+        const auto& s = sparks.sparks[i];
+        auto& sprite = sprites[lightCount+i];
+        const float y = groundHeight(along+s.z,s.x)+s.lift;
+        sprite = {s.x,y,s.z,-2.f,s.radius,0,s.rays,s.angle};
+        const float x = s.x-eye;
+        grove.visible[count++] = {&sprite,1,0,x*x+s.z*s.z,s.power};
     }
     for (int i = first; i < first+blocks; ++i) {
         const Patch& patch = grove.patches[i&(blocks-1)];

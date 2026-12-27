@@ -14,7 +14,9 @@ Run `build\Waves.exe` for a continuous flight along an uninhabited Pacific
 coral island. The camera descends to the surf, lifts gently over headlands
 and climbs over sandy coves.
 Patchy sand drifts rise a few centimetres above the dry beach. The wet
-sand near the surf is smoother, with an occasional pebble along the shore.
+sand near the surf is smoother. Pebbles and four kinds of shells dot the
+beach. Look for ribbed scallops, spiral moon snails, pointed augers and
+smooth cowries with a narrow, toothed opening.
 Dune grass, pineapple rosettes, pennywort and ferns fringe the open sand.
 Inland, elephant ears, monstera and deeply lobed philodendrons grow beneath
 banana plants, fan palms, fishtail palms and broadleaf trees. Each seed
@@ -28,6 +30,14 @@ compute shader simulates the last few metres of surf. Moving water carries
 the blue plankton glow until it fades, leaving the exposed sand dark.
 Sunset fades into night and returns over eight minutes, with a distant aurora
 during the dark part of the flight.
+
+Rarely, a cluster of amber sparks rises from a buried artifact. These sites
+span the beach from the wet sand by the surf to the first dune grasses.
+The smallest clusters mark rings and amulets. Daggers, large weapons and armour cast
+progressively wider, denser showers. The sparks drift a little inland, glint
+and fade within about 60 cm of the ground, casting warm light on the grains.
+Most sites have undisturbed sand. A few have a low mound or the end of a
+weathered grip peeking through.
 
 Each seed gives the forest 4–12 wandering wisps. Each follows its own long,
 low path along the coast, weaving between trunks roughly 0.75–2.25 metres
@@ -45,10 +55,12 @@ canopy can hide some or all of them at any given moment.
 ```bat
 build\Waves.exe --windowed --seed=42
 build\Waves.exe --windowed --seed=42 --time=230
+build\Waves.exe --windowed --seed=542 --time=213
 ```
 
 `--time=N` starts the flight N seconds in. Use the same `--seed=N` to revisit
-a stretch of coast. Escape exits, and in fullscreen 1–9 select a display and
+a stretch of coast. The last example approaches a buried weapon at night.
+Escape exits, and in fullscreen 1–9 select a display and
 0 restores all displays. Waves also accepts `--help` and `--black`. The effect
 controls and command-line options below apply to Noctilume.
 

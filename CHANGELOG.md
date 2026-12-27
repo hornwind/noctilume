@@ -6,6 +6,8 @@
 
 - Run `Waves.exe` for a continuous flight around a procedurally generated Pacific coral island. The camera glides just above the surf, then rises over sandy coves.
 - Low, irregular sand drifts give way to smoother wet sand near the surf. Fine grains and scattered pebbles come into view as the camera descends.
+- Scallop, moon snail, auger and cowrie shells lie among the pebbles, each with a distinct shape and pattern.
+- Rare buried artifacts lie between the water's edge and the first dune grasses. Amber sparks rise just above the sand and cast a warm glow on it. Larger finds produce wider, denser clusters of sparks. A small mound or a partly exposed grip sometimes marks the spot.
 - Dune grasses and shrubs grow in irregular patches along the beach. Inland, scattered palms give way to dense tropical forest. Each seed determines the layout of groves and clearings.
 - Ten tropical species add 20 distinct silhouettes, from creeping pennywort to fan palms. The mix of plants varies with local moisture and distance from the shore.
 - Filtered foliage and antialiased trunks soften distant silhouettes. Grass and shrubs blend into the slopes at their roots.
