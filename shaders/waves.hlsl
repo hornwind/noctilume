@@ -6,7 +6,7 @@ cbuffer Flight : register(b0) {
     float drift, wash, wind, curtain;
     float columns, rows, rowOffset, previousOffset;
     float4 oceanClock;
-    float frameBlend, gridStart;
+    float frameBlend, gridStart, pixelAngle;
 };
 cbuffer Step : register(b1) {
     float4 stepClock;
@@ -198,7 +198,7 @@ void surfMain(uint3 id : SV_DispatchThreadID) {
     nextSurf[cell] = result;
 }
 
-// Low coral terraces rise beyond the strand. Plants sample this same profile
+// Low coral terraces rise beyond the strand. The CPU samples the same profile
 // at their fixed roots, independently of the camera's terrain tessellation.
 float islandHeight(float inland, float4 profile, float cape) {
     float foot = lerp(6+10*profile.z,1.8,cape);
@@ -434,72 +434,99 @@ float4 shadeMain(Surface input) : SV_Target {
     return float4(color*color + light*(1-haze),1);
 }
 
+Texture2DArray<float4> leaves : register(t4);
+
 struct Plant {
     float4 position : SV_Position;
-    float3 color : COLOR0;
+    float2 uv : TEXCOORD0;
+    nointerpolation float layer : TEXCOORD1;
+    float2 stem : TEXCOORD2;
+    float fog : TEXCOORD3;
+    float clearance : TEXCOORD4;
+    float4 color : COLOR0;
 };
 
-float3 variation(uint key) {
-    uint3 bits = key*uint3(747796405u,1597334677u,2246822519u) + uint3(17,457,851);
-    bits = (bits^(bits>>16))*0x7feb352du;
-    return float3((bits^(bits>>15))>>8)*(1./16777216.);
-}
-
-Plant plantMain(float3 vertex : POSITION, float3 material : TEXCOORD,
-                uint instance : SV_InstanceID) {
-    // Two independently sized plants can share a patch. Only their world
-    // coordinates and seed determine whether it is occupied, never the view.
-    bool palm = material.z < 1.5;
-    bool bush = material.z == 2;
-    float span = palm ? 64 : (bush ? 8 : 4);
-    float cell = floor(coastZ/span) + int(instance/2) - 1;
-    uint id = uint(cell*span+8192)&8191u;
-    uint key = id + uint(seedX*16777216) + uint(span)*149u;
-    float3 group = variation(key);
-    bool companion = (instance&1u)!=0;
-    float3 shape = variation(key + (companion ? 2251u : 521u));
-    float along = (cell+.15+.65*group.x)*span;
-    if (companion) along += (palm ? 4.5 : (bush ? 1.3 : .68))*(1+shape.z);
-    float forward = along-coastZ;
-    float limit = palm ? 248 : (bush ? 106 : 61);
-    float chance = palm ? .79 : (bush ? .58 : .91);
-    if (companion) chance *= palm ? .52 : .67;
+Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
+                float4 detail : TEXCOORD1, uint id : SV_VertexID) {
+    // Layer 0 is an analytic stem. The three sets of four filtered masks
+    // are palm fronds, broadleaf crowns (also shrubs), and beach grasses.
+    float across = int(id%3)-1, t = (id/3)*.25;
+    float layer = anchor.w;
+    float2 local = anchor.xz-float2(eyeX,0);
+    float y = anchor.y-altitude+t*shape.y;
+    float breeze = sin(2*chop+detail.z)+.43*sin(3*swell+detail.z*1.7);
+    float3 dusk;
     Plant o = (Plant)0;
-    if (group.y > chance || forward > limit || forward < -3) {
-        o.position = float4(-2,0,0,1);
-        return o;
+    o.clearance = 1;
+    o.uv = float2(.5+.5*across,t);
+    o.layer = layer;
+    if (layer == 0) {
+        local += shape.zw*(t*(2-t));
+        float2 right = normalize(float2(local.y,-local.x));
+        // Extend the strip past both edges by one pixel. The pixel shader
+        // integrates the trunk even when it is narrower than a pixel.
+        float radius = shape.x*(1-.59*t+.36*exp2(-14*t));
+        float pad = pixelAngle*length(float3(local,y));
+        o.stem = float2(across*(radius+pad),radius);
+        local += right*o.stem.x;
+        dusk = float3(.123,.084,.056);
+    } else if (layer <= 4) {
+        float2 side = normalize(float2(-shape.w,shape.z));
+        local += t*shape.zw+side*(across*shape.x);
+        y += 4*t*(1-t)*detail.x-abs(across)*shape.x*.68;
+        local.x += .093*t*t*breeze;
+        dusk = float3(.094,.135,.062);
+    } else {
+        // Leave the roots in place and spread the tops into depth when
+        // seen from above, so low clumps retain a footprint during climbs.
+        float2 facing = normalize(local);
+        local += float2(facing.y,-facing.x)*(across*shape.x);
+        float footprint = t*.68*saturate(-y*.085);
+        if (detail.x < 0) {
+            footprint += detail.x*(1-abs(across))*(1-t);
+            footprint += .19*across*sin(detail.z);
+        }
+        local += facing*(shape.x*footprint);
+        local.x += (layer > 8 ? .044 : .027)*t*t*breeze;
+        if (detail.x < 0) {
+            // Follow the slope across the tuft and feather its contact
+            // with the ground before the depth test cuts into the leaves.
+            float4 p = coastline.SampleLevel(wrapLinear,(coastZ+local.y+.5)/8192,0);
+            float cape = capeAt(p);
+            float inland = local.x+eyeX-p.x+3.2*cape;
+            float ground = islandHeight(inland,p,cape);
+            y += (ground-anchor.y)*(1-t)-shape.y*(layer > 8 ? .21 : .29);
+            o.clearance = (y+altitude-ground)/shape.y;
+        }
+        dusk = layer > 8 ? float3(.177,.168,.088) : float3(.084,.126,.066);
     }
-
-    float4 profile = coastline.SampleLevel(wrapLinear,(along+.5)/8192,0);
-    float cape = capeAt(profile);
-    float setback = (palm ? 12.4 : (bush ? 12.5 : 11.4)) + 4*profile.z
-                  + group.z*(palm ? 6.5 : 4.7) + 2.4*(shape.z-.5);
-    if (palm && companion) setback -= 3.1;
-    float2 root = float2(profile.x-3.2*cape+setback-eyeX,forward);
-    float height = islandHeight(setback,profile,cape);
-    float scale = (.67+.62*shape.x)*(1-smoothstep(.76*limit,limit,forward));
-    if (palm) scale *= companion ? .79 : .94;
-    float angle = palm ? 3.141593+2.82*(shape.y-.5) : 6.283185*shape.y;
-    float s,c;
-    sincos(angle,s,c);
-    float2 offset = float2(c*vertex.x-s*vertex.z,s*vertex.x+c*vertex.z);
-    float breeze = sin(2*chop+6.283185*group.z) + .43*sin(3*swell+4*shape.x);
-    if (palm) offset.x -= (.04+.23*shape.z)*vertex.y;
-    offset.x += .048*breeze*material.y;
-    float2 local = root+offset*scale;
     float x = dot(local,float2(yawCos,-yawSin));
     float z = dot(local,float2(yawSin,yawCos));
-    o.position = project(x,height+vertex.y*scale-altitude,z);
-
-    float3 dusk = material.z == 0 ? float3(.122,.078,.051) : float3(.068,.098,.048);
-    if (!palm) dusk = bush ? float3(.094,.118,.053) : float3(.159,.153,.078);
-    float3 tone = lerp(float3(.014,.024,.024),dusk,daylight)*material.x;
+    o.position = project(x,y,z);
+    float3 tone = lerp(float3(.015,.026,.026),dusk,daylight)*detail.y;
     float3 haze = lerp(float3(.009,.016,.029),float3(.088,.054,.064),daylight);
-    tone = lerp(tone,haze,1-exp2(-.008*max(0,z-18)));
-    o.color = tone*tone;
+    float fog = 1-exp2(-.008*max(0,z-18));
+    o.fog = fog;
+    o.color = float4(lerp(tone,haze,fog),detail.w);
     return o;
 }
 
 float4 foliageMain(Plant input) : SV_Target {
-    return float4(input.color,1);
+    float alpha, light;
+    if (input.layer == 0) {
+        float width = max(fwidth(input.stem.x),.00001);
+        float2 edge = (input.stem.x+float2(1,-1)*input.stem.y)/width+.5;
+        alpha = saturate(edge.x)-saturate(edge.y);
+        light = alpha*(.83-.27*input.uv.x);
+    } else {
+        float4 mask = leaves.Sample(wrapLinear,float3(input.uv,input.layer-1));
+        alpha = mask.a;
+        light = mask.r;
+    }
+    // Both channels already contain coverage. Reduce the contrast of the
+    // leaf pattern in haze without darkening the transparent fringes.
+    float3 color = input.color.rgb;
+    float premultiplied = lerp(light,alpha,.24+.76*input.fog);
+    float contact = smoothstep(0,.29,input.clearance);
+    return float4(color*color*premultiplied,alpha)*(input.color.a*contact);
 }

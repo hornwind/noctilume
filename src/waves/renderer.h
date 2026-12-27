@@ -1,6 +1,9 @@
 #pragma once
 #include "runtime/graphics.h"
 #include <cstdint>
+#include <memory>
+
+struct Vegetation;
 
 class Coast final : public Graphics {
 public:
@@ -9,6 +12,9 @@ public:
         Ptr<ID3D11UnorderedAccessView> write;
     };
     struct ViewState {
+        ViewState();
+        ~ViewState();
+        std::unique_ptr<Vegetation> vegetation;
         Ptr<ID3D11DepthStencilView> view;
         UINT width = 0, height = 0;
         Water current, next;
@@ -19,8 +25,11 @@ public:
     void draw(Surface& target, ViewState& state, float aspect, double seconds, uint32_t seed);
 
 private:
+    friend struct Vegetation;
     void preparePlants();
-    void drawPlants();
+    void drawPlants(Vegetation& grove, uint32_t seed, float along, float eye,
+                    float altitude, float yawSin, float yawCos, float aspect);
+    static void plantRoot(float along, float setback, float& x, float& y);
     void bindGround(Surface& target, ViewState& state);
     void advanceSurf(ViewState& state, double seconds, uint32_t seed);
     Ptr<ID3D11ComputeShader> surf;
@@ -29,7 +38,10 @@ private:
     Ptr<ID3D11PixelShader> atmosphere, shade, foliage;
     Ptr<ID3D11Buffer> constants, indices, plants;
     Ptr<ID3D11InputLayout> plantLayout;
-    UINT palmCount = 0, bushCount = 0, grassCount = 0;
+    Ptr<ID3D11Buffer> plantIndices;
+    Ptr<ID3D11ShaderResourceView> leaves;
+    Ptr<ID3D11BlendState> coverage;
+    Ptr<ID3D11DepthStencilState> readDepth;
     Ptr<ID3D11ShaderResourceView> noise, profile;
     Ptr<ID3D11SamplerState> sampler;
     Ptr<ID3D11RasterizerState> raster;

@@ -13,7 +13,9 @@ The built executable embeds its shaders and uses the static C++ runtime. It can 
 Run `build\Waves.exe` for a continuous flight along an uninhabited Pacific
 coral island. The camera descends to the surf, lifts gently over headlands
 and climbs over sandy coves.
-Low grasses, shrubs and occasional palms grow inland of the open beach.
+Drifts of dune grass and shrubs fringe the open sand. Inland, scattered
+palms give way to dense stands of palms and broadleaf trees. Each seed
+determines where the forest thickens and where clearings open up.
 Gentle swells slow and turn as the water gets shallower. A small Direct3D 11
 compute shader simulates the last few metres of surf. Moving water carries
 the blue plankton glow until it fades, leaving the exposed sand dark.

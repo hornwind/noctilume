@@ -5,6 +5,7 @@
 #include <waves_surface.h>
 #include <waves_surf.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <vector>
@@ -32,7 +33,7 @@ struct Parameters {
     float drift, wash, wind, curtain;
     float columnsPerRow, rowCount, rowOffset, previousOffset;
     SeaState waves;
-    float blend, gridStart, padding[2];
+    float blend, gridStart, pixelAngle, padding;
 };
 
 uint32_t mixBits(uint32_t x) {
@@ -74,22 +75,39 @@ Shore shoreAt(int i) {
             exposure,coastalNoise(i,64,7),coastalNoise(i,16,8)};
 }
 
+const auto& shoreSamples() {
+    static const auto samples = [] {
+        std::array<Shore,length> result;
+        for (unsigned i = 0; i < length; ++i) result[i] = shoreAt(i);
+        return result;
+    }();
+    return samples;
+}
+
 float smoothStep(float a, float b, float x) {
     const float t = std::clamp((x-a)/(b-a),0.f,1.f);
     return t*t*(3-2*t);
 }
 
+float capeAt(const Shore& p) {
+    return smoothStep(.54f,.91f,p.exposure)*(1-smoothStep(.22f,.79f,p.shelf));
+}
+
+float islandHeight(const Shore& p, float cape, float inland) {
+    const float foot = std::lerp(6+10*p.bluff,1.8f,cape);
+    return .058f*std::min(22.f,inland) + .93f*cape*smoothStep(1.4f,6.2f,inland)
+         + (.77f+2.35f*p.exposure)*smoothStep(foot,foot+10+15*p.shelf,inland);
+}
+
 // Bound islandHeight over each metre of the linearly sampled coastline.
 // Take the steepest possible cape, earliest dune and maximum inward warp.
 float hillTop(const Shore& a, const Shore& b, float x) {
-    const float exposure = std::max(a.exposure,b.exposure);
-    const float shelf = std::min(a.shelf,b.shelf);
-    const float cape = smoothStep(.54f,.91f,exposure)*(1-smoothStep(.22f,.79f,shelf));
-    const float foot = std::lerp(6+10*std::min(a.bluff,b.bluff),1.8f,cape);
-    float inland = x-std::min(a.position,b.position)+3.2f*cape;
-    inland += (.44f+1.105f*exposure)*smoothStep(6,2,inland);
-    return .058f*std::min(22.f,inland) + .93f*cape*smoothStep(1.4f,6.2f,inland)
-         + (.77f+2.35f*exposure)*smoothStep(foot,foot+10+15*shelf,inland);
+    const Shore p{std::min(a.position,b.position),std::max(a.exposure,b.exposure),
+                  std::min(a.bluff,b.bluff),std::min(a.shelf,b.shelf)};
+    const float cape = capeAt(p);
+    float inland = x-p.position+3.2f*cape;
+    inland += (.44f+1.105f*p.exposure)*smoothStep(6,2,inland);
+    return islandHeight(p,cape,inland);
 }
 
 float clearTerrain(float altitude, float x, double z, float aspect, float pitch, float gridStart) {
@@ -110,10 +128,11 @@ float clearTerrain(float altitude, float x, double z, float aspect, float pitch,
     // the route so pauses, time offsets and the island seam need no history.
     const int first = int(std::floor(z-radius-9));
     const int end = int(std::ceil(z+radius+9));
-    Shore a = shoreAt(first);
+    const auto& samples = shoreSamples();
+    Shore a = samples[unsigned(first)&(length-1)];
     float ground = 0;
     for (int i = first; i < end; ++i) {
-        const Shore b = shoreAt(i+1);
+        const Shore b = samples[unsigned(i+1)&(length-1)];
         const float away = std::max(0.f,float(std::abs(z-i-.5))-radius-.5f);
         ground = smoothMax(ground,hillTop(a,b,x+radius)-.08f*away*away,.10f);
         a = b;
@@ -195,8 +214,22 @@ Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::View
             phase(14.7),phase(6.3),phase(53.),phase(137.),
             float(cycle(184.)),float(cycle(119.)),float(cycle(720.)),float(cycle(183.)),
             float(columns),float(rows),offset(state.row),offset(state.previousRow),seaState(seconds),
-            float(1.+seconds*ticksPerSecond-double(state.tick)),gridStart,{}};
+            float(1.+seconds*ticksPerSecond-double(state.tick)),gridStart,0,0};
 }
+}
+
+void Coast::plantRoot(float along, float setback, float& x, float& y) {
+    const auto& samples = shoreSamples();
+    const int i = int(std::floor(along));
+    const auto& a = samples[unsigned(i)&(length-1)];
+    const auto& b = samples[unsigned(i+1)&(length-1)];
+    const float t = along-i;
+    const Shore p{std::lerp(a.position,b.position,t),std::lerp(a.exposure,b.exposure,t),
+                  std::lerp(a.bluff,b.bluff,t),std::lerp(a.shelf,b.shelf,t)};
+    const float cape = capeAt(p);
+    const float inland = setback+4*p.bluff;
+    x = p.position-3.2f*cape+inland;
+    y = islandHeight(p,cape,inland);
 }
 
 Coast::Coast() {
@@ -249,9 +282,7 @@ Coast::Coast() {
     strip.Usage = D3D11_USAGE_IMMUTABLE;
     strip.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     Ptr<ID3D11Texture1D> coastline;
-    std::vector<Shore> shore(length);
-    for (unsigned i = 0; i < length; ++i) shore[i] = shoreAt(i);
-    D3D11_SUBRESOURCE_DATA samples{shore.data()};
+    D3D11_SUBRESOURCE_DATA samples{shoreSamples().data()};
     check(device->CreateTexture1D(&strip,&samples,&coastline),L"Create coastal profile");
     check(device->CreateShaderResourceView(coastline.Get(),nullptr,&profile),L"Create coastal profile view");
     D3D11_SAMPLER_DESC ss{};
@@ -345,7 +376,8 @@ void Coast::bindGround(Surface& target, ViewState& depth) {
 
 void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds, uint32_t seed) {
     advanceSurf(state,seconds,seed);
-    const auto p = flight(aspect,seconds,seed,state);
+    auto p = flight(aspect,seconds,seed,state);
+    p.pixelAngle = 1.08f/target.bounds().Height;
     context->UpdateSubresource(constants.Get(),0,nullptr,&p,0,0);
     context->IASetInputLayout(nullptr);
     context->VSSetShader(sky.Get(),nullptr,0);
@@ -361,5 +393,5 @@ void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds
     ID3D11ShaderResourceView* empty[2]{};
     context->VSSetShaderResources(2,2,empty);
     context->PSSetShaderResources(2,2,empty);
-    drawPlants();
+    drawPlants(*state.vegetation,seed,p.coastZ,p.eyeX,p.altitude,p.yawSin,p.yawCos,aspect);
 }
