@@ -6,7 +6,7 @@ cbuffer Flight : register(b0) {
     float drift, wash, wind, curtain;
     float columns, rows, rowOffset, previousOffset;
     float4 oceanClock;
-    float frameBlend;
+    float frameBlend, gridStart;
 };
 cbuffer Step : register(b1) {
     float4 stepClock;
@@ -220,11 +220,47 @@ struct Surface {
     float3 view : TEXCOORD3;
 };
 
+static const float2 texel = 1./float2(64,256);
+
+float2 surfCell(float d, float along) {
+    return float2(12+4*d,32+4*along);
+}
+
+float surfWeight(float d, float row) {
+    // Leave room for the cubic taps and the shift between time slices.
+    // Evaluate at the sample, since a distant triangle can cross the strip.
+    return smoothstep(-2.5,-2.1,d)*(1-smoothstep(7,11,d))
+         * smoothstep(2,26,min(row,255-row));
+}
+
+float4 sampleSurf(float2 uv) {
+    // Both time slices use the same world lattice, shifted by whole rows.
+    float2 shift = float2(0,(previousOffset-rowOffset)*texel.y);
+    float4 now = surfField.SampleLevel(wrapLinear,uv,0);
+    float4 prev = previousSurf.SampleLevel(wrapLinear,uv+shift,0);
+    return lerp(prev,now,frameBlend);
+}
+
+// Cubic B-spline reconstruction with four bilinear taps per time slice.
+// Nonnegative weights keep steep wet/dry fronts free of ringing.
+float4 smoothSurf(float2 cell) {
+    float2 p = cell+float2(0,rowOffset);
+    float2 t = frac(p), u = 1-t;
+    float2 first = u*u*u/6, last = t*t*t/6;
+    float2 left = first + (4-6*t*t+3*t*t*t)/6;
+    float2 right = 1-left;
+    float2 base = floor(p)+.5;
+    float2 lo = (base-first/left)*texel;
+    float2 hi = (base+1+last/right)*texel;
+    return lerp(lerp(sampleSurf(lo),sampleSurf(float2(hi.x,lo.y)),right.x),
+                lerp(sampleSurf(float2(lo.x,hi.y)),sampleSurf(hi),right.x),right.y);
+}
+
 Surface surfaceMain(uint id : SV_VertexID) {
     uint stride = uint(columns)+1;
     float2 grid = float2(id%stride,id/stride)/float2(columns,rows);
     // A logarithmic grid keeps most triangles in the nearest few wavelengths.
-    float z = altitude*.28*exp2(grid.y*log2(1050/(.28*altitude)));
+    float z = gridStart*exp2(grid.y*log2(1050/gridStart));
     float x = (2*grid.x-1)*1.14*lens*aspect*(z*pitchCos + altitude*pitchSin + .35);
     float2 local = world(float2(x,z));
     float2 uv = local+float2(eyeX,tileZ);
@@ -234,7 +270,7 @@ Surface surfaceMain(uint id : SV_VertexID) {
     // A row of the projected grid spans much more ground near the horizon.
     // Filter terrain detail to that footprint before displacing the mesh.
     float stepX = 2*1.14*lens*aspect*(z*pitchCos + altitude*pitchSin + .35)/columns;
-    float stepZ = z*.693147*log2(1050/(.28*altitude))/rows;
+    float stepZ = z*.693147*log2(1050/gridStart)/rows;
     float lod = log2(max(stepX,stepZ)*2);
     float4 cove = sea.SampleLevel(wrapLinear,uv/256 + seed,lod);
     float2 warp = (cove.ga-.5)*float2(5,8) + profile.zw*float2(4,6);
@@ -259,31 +295,18 @@ Surface surfaceMain(uint id : SV_VertexID) {
     x += dot(offset,float2(yawCos,-yawSin));
     z += dot(offset,float2(yawSin,yawCos));
 
-    float2 cell = float2(12+4*d,32+4*local.y);
-    float weight = smoothstep(-2.8,-2.1,d)*(1-smoothstep(7,11,d))
-                 * smoothstep(2,26,min(cell.y,255-cell.y));
-    float activity = 0;
+    float2 cell = surfCell(d,local.y);
+    float weight = surfWeight(d,cell.y);
+    // Only the displacement belongs on the projected mesh. Its triangles
+    // can span several simulation cells when seen from high above the bay.
+    float height = seaHeight;
     [branch] if (weight > 0) {
-        float2 scale = 1./float2(64,256);
-        float4 now = surfField.SampleLevel(wrapLinear,(cell+float2(.5,.5+rowOffset))*scale,0);
-        float4 prev = previousSurf.SampleLevel(wrapLinear,(cell+float2(.5,.5+previousOffset))*scale,0);
-        float4 flow = lerp(prev,now,frameBlend);
-        // Dry cells store the bed elevation. Give them negative signed depth
-        // so the antialiased water mask leaves dry sand completely untouched.
-        float wet = smoothstep(.0005,.006,flow.x+grade*d);
-        seaHeight = lerp(seaHeight,flow.x-.006*(1-wet),weight);
-        activity = weight*flow.w;
-        // Use the simulated crest and shoreward flow for the reflection
-        // and light bands here, including when a wave reverses direction.
-        float rise = clamp(39*(flow.x-oceanClock.w),-1,1);
-        float rush = clamp(-6*flow.y,-1,1);
-        peaks = lerp(peaks,float3(rise,rush,.55*rise+.65*rush),weight);
-        slope = lerp(slope,-.065*flow.y+.03*flow.z,weight);
+        float level = sampleSurf((cell+float2(.5,.5+rowOffset))*texel).x;
+        height = lerp(height,level,weight);
     }
     // Keep the beach fixed while the shallow water runs up and drains away.
     float land = islandHeight(-d,profile,cape);
-    float height = max(land,seaHeight);
-    float y = height-altitude;
+    float y = max(land,height)-altitude;
     Surface o;
     o.position = project(x,y,z);
     // Sample the broad sand tones once per vertex. Integer rotations in
@@ -292,7 +315,7 @@ Surface surfaceMain(uint id : SV_VertexID) {
     float2 broadUV = float2(23*island.x-13*island.y,13*island.x+23*island.y);
     float broad = sea.SampleLevel(wrapLinear,broadUV+seed,lod).a-.5;
     o.uv = float3(uv,broad);
-    o.beach = float4(d,activity,profile.z,seaHeight-land);
+    o.beach = float4(d,land,profile.z,seaHeight);
     o.waves = float4(peaks,slope);
     o.view = float3(local.x,y,local.y);
     return o;
@@ -318,6 +341,14 @@ float3 beachColor(Surface input, float grazing) {
     return lerp(sand,scrub*(.94+.36*broad+.21*field.x+.15*field.y),cover);
 }
 
+// Match the variance of a one-pixel box filter. Increase the width of
+// subpixel highlights while reducing their peak to preserve total light.
+float filteredBell(float x) {
+    float2 grad = float2(ddx(x),ddy(x));
+    float scale = rsqrt(1 + .115525*dot(grad,grad));
+    return scale*bell(x*scale);
+}
+
 float4 shadeMain(Surface input) : SV_Target {
     float2 uv = input.uv.xy;
     float d = input.beach.x;
@@ -327,12 +358,31 @@ float4 shadeMain(Surface input) : SV_Target {
     float4 eddy = sea.Sample(wrapLinear,uv/16+seed+float2(-wash,0));
     float2 curl = float2(chopMap.g,eddy.g)-.5;
     float4 lace = sea.Sample(wrapLinear,uv/4+seed+.065*curl+float2(-drift,0));
-    float4 foamNoise = sea.Sample(wrapLinear,uv/2+seed);
+    // Rotate the fine filaments away from the wave grid. Integer turns
+    // over 256 metres keep the pattern continuous at the route wrap.
+    float2 foamUV = float2(101*uv.x+79*uv.y,101*uv.y-79*uv.x)/256;
+    float4 foamNoise = sea.Sample(wrapLinear,foamUV+seed+.09*curl);
     float grain = sea.Sample(wrapLinear,uv*.25+seed).r;
     float surfaceNoise = .55*curl.x + .31*curl.y + .14*(lace.g-.5);
-    float depth = input.beach.w;
+    float level = input.beach.w;
+    float activity = 0;
+    float2 cell = surfCell(d,input.view.z);
+    float weight = surfWeight(d,cell.y);
+    [branch] if (weight > 0) {
+        float4 field = smoothSurf(cell);
+        float h = field.x+grade*d;
+        // Dry cells store the bed elevation. Give them negative signed
+        // depth before filtering the water mask and the luminous edge.
+        level = lerp(level,field.x-.006*(1-smoothstep(.0005,.006,h)),weight);
+        activity = weight*field.w;
+        float rise = clamp(39*(field.x-oceanClock.w),-1,1);
+        float rush = clamp(-6*field.y,-1,1);
+        float4 surf = float4(rise,rush,.55*rise+.65*rush,-.065*field.y+.03*field.z);
+        input.waves = lerp(input.waves,surf,weight);
+    }
+    float depth = level-input.beach.y;
     float footprint = max(.004,fwidth(depth));
-    float water = smoothstep(-.5*footprint,.5*footprint,depth);
+    float water = smoothstep(-.8*footprint,.8*footprint,depth);
     float edge = max(0,depth/grade);
     float shallows = smoothstep(10,1,d);
 
@@ -353,10 +403,9 @@ float4 shadeMain(Surface input) : SV_Target {
 
     // A bright advancing lip and a thin, aerated sheet behind it.
     // Detail fades through the mip chain as the camera rises.
-    float activity = input.beach.y;
-    float front = bell((edge-.095+.16*surfaceNoise)*11);
+    float front = filteredBell((edge-.095+.16*surfaceNoise)*11);
     float sheet = exp2(-edge*1.6);
-    float ripple = bell((edge-.76+.72*surfaceNoise+.28*input.waves.z)*8);
+    float ripple = filteredBell((edge-.76+.72*surfaceNoise+.28*input.waves.z)*8);
     float bubbles = .56*lace.b + .35*foamNoise.b + .34*lace.g;
     float sparks = smoothstep(.58,.91,grain*.75+foamNoise.r*.25);
     float plankton = .05 + .61*bubbles*bubbles + 2.85*sparks;
@@ -375,7 +424,7 @@ float4 shadeMain(Surface input) : SV_Target {
     float halo = (.094*bell(edge*.88) + .052*crest + .042*breaking + .012*surge + .077*activity)
                * shallows;
     // Clip every emission term, including the halo, at the water/land intersection.
-    float3 light = smoothstep(0,max(.008,footprint),depth)*(float3(.002,.17,1.08)*(intensity+halo)
+    float3 light = smoothstep(0,max(.008,1.35*footprint),depth)*(float3(.002,.17,1.08)*(intensity+halo)
                  + float3(.035,.43,.28)*intensity*intensity);
     float haze = 1-exp2(-.008*max(0,distance-18));
     float3 farSea = horizon(u)*float3(.71,.64,.65);

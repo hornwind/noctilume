@@ -32,7 +32,7 @@ struct Parameters {
     float drift, wash, wind, curtain;
     float columnsPerRow, rowCount, rowOffset, previousOffset;
     SeaState waves;
-    float blend, padding[3];
+    float blend, gridStart, padding[2];
 };
 
 uint32_t mixBits(uint32_t x) {
@@ -68,14 +68,57 @@ struct Shore {
     float position, exposure, bluff, shelf;
 };
 
-std::vector<Shore> makeProfile() {
-    std::vector<Shore> coast(length);
-    for (unsigned i = 0; i < length; ++i) {
-        const float exposure = coastalNoise(i,32,5);
-        coast[i] = {centerline(i) + (coastalNoise(i,8,6)-.5f)*(.7f+1.6f*exposure),
-                    exposure,coastalNoise(i,64,7),coastalNoise(i,16,8)};
+Shore shoreAt(int i) {
+    const float exposure = coastalNoise(i,32,5);
+    return {centerline(i) + (coastalNoise(i,8,6)-.5f)*(.7f+1.6f*exposure),
+            exposure,coastalNoise(i,64,7),coastalNoise(i,16,8)};
+}
+
+float smoothStep(float a, float b, float x) {
+    const float t = std::clamp((x-a)/(b-a),0.f,1.f);
+    return t*t*(3-2*t);
+}
+
+// Bound islandHeight over each metre of the linearly sampled coastline.
+// Take the steepest possible cape, earliest dune and maximum inward warp.
+float hillTop(const Shore& a, const Shore& b, float x) {
+    const float exposure = std::max(a.exposure,b.exposure);
+    const float shelf = std::min(a.shelf,b.shelf);
+    const float cape = smoothStep(.54f,.91f,exposure)*(1-smoothStep(.22f,.79f,shelf));
+    const float foot = std::lerp(6+10*std::min(a.bluff,b.bluff),1.8f,cape);
+    float inland = x-std::min(a.position,b.position)+3.2f*cape;
+    inland += (.44f+1.105f*exposure)*smoothStep(6,2,inland);
+    return .058f*std::min(22.f,inland) + .93f*cape*smoothStep(1.4f,6.2f,inland)
+         + (.77f+2.35f*exposure)*smoothStep(foot,foot+10+15*shelf,inland);
+}
+
+float clearTerrain(float altitude, float x, double z, float aspect, float pitch, float gridStart) {
+    // Cover both lower corners at the near clip plane and first mesh row,
+    // regardless of heading. Keep that row fixed while lifting the eye.
+    constexpr float lens = .54f;
+    constexpr float highestLand = .058f*22 + .93f + .77f + 2.35f;
+    const float sinPitch = std::sin(pitch), cosPitch = std::cos(pitch);
+    const float depth = std::max(.6f,gridStart/(cosPitch-lens*sinPitch));
+    const float clearance = std::max(1.f,depth*(sinPitch+lens*cosPitch)+.1f);
+    if (altitude > highestLand+clearance+.5f) return altitude;
+    const float radius = depth*std::sqrt(1+aspect*aspect*lens*lens)+.1f;
+    auto smoothMax = [](float a, float b, float width) {
+        const float overlap = std::max(0.f,width-std::abs(a-b));
+        return std::max(a,b)+overlap*overlap/(4*width);
+    };
+    // Ease up before a headland and back down after it. Use distance along
+    // the route so pauses, time offsets and the island seam need no history.
+    const int first = int(std::floor(z-radius-9));
+    const int end = int(std::ceil(z+radius+9));
+    Shore a = shoreAt(first);
+    float ground = 0;
+    for (int i = first; i < end; ++i) {
+        const Shore b = shoreAt(i+1);
+        const float away = std::max(0.f,float(std::abs(z-i-.5))-radius-.5f);
+        ground = smoothMax(ground,hillTop(a,b,x+radius)-.08f*away*away,.10f);
+        a = b;
     }
-    return coast;
+    return smoothMax(altitude,ground+clearance,.3f);
 }
 
 // Periodic, smooth value noise with an integral number of cells per tile.
@@ -137,12 +180,14 @@ Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::View
     };
     const double rise = .5 - .5*std::cos(phase(113.) + .42*std::sin(phase(79.)));
     const float climb = float(rise*rise*(3.-2.*rise));
-    const float altitude = 1.65f + 12.f*climb + .09f*std::sin(phase(19.));
+    const float cruise = 1.65f + 12.f*climb + .09f*std::sin(phase(19.));
     const float pitch = .285f + .115f*climb;
     const float heading = std::atan((centerline(z+21)-centerline(z-9))/30);
     const float yaw = -.37f + .69f*heading;
     const float x = .5f*centerline(z) + .25f*(centerline(z-4)+centerline(z+4))
-                  + .98f + .31f*altitude;
+                  + .98f + .31f*cruise;
+    const float gridStart = .28f*cruise;
+    const float altitude = clearTerrain(cruise,x,z,aspect,pitch,gridStart);
     const float daylight = std::clamp(.46f + .64f*std::cos(phase(480.)),0.f,1.f);
     return {aspect,altitude,std::sin(pitch),std::cos(pitch),
             x,std::sin(yaw),std::cos(yaw),daylight*daylight*(3-2*daylight),
@@ -150,7 +195,7 @@ Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::View
             phase(14.7),phase(6.3),phase(53.),phase(137.),
             float(cycle(184.)),float(cycle(119.)),float(cycle(720.)),float(cycle(183.)),
             float(columns),float(rows),offset(state.row),offset(state.previousRow),seaState(seconds),
-            float(1.+seconds*ticksPerSecond-double(state.tick)),{}};
+            float(1.+seconds*ticksPerSecond-double(state.tick)),gridStart,{}};
 }
 }
 
@@ -204,7 +249,8 @@ Coast::Coast() {
     strip.Usage = D3D11_USAGE_IMMUTABLE;
     strip.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     Ptr<ID3D11Texture1D> coastline;
-    const auto shore = makeProfile();
+    std::vector<Shore> shore(length);
+    for (unsigned i = 0; i < length; ++i) shore[i] = shoreAt(i);
     D3D11_SUBRESOURCE_DATA samples{shore.data()};
     check(device->CreateTexture1D(&strip,&samples,&coastline),L"Create coastal profile");
     check(device->CreateShaderResourceView(coastline.Get(),nullptr,&profile),L"Create coastal profile view");
@@ -308,10 +354,12 @@ void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds
     bindGround(target,state);
     ID3D11ShaderResourceView* fields[] = {state.current.read.Get(),state.next.read.Get()};
     context->VSSetShaderResources(2,2,fields);
+    context->PSSetShaderResources(2,2,fields);
     context->VSSetShader(surface.Get(),nullptr,0);
     context->PSSetShader(shade.Get(),nullptr,0);
     context->DrawIndexed(columns*rows*6,0,0);
     ID3D11ShaderResourceView* empty[2]{};
     context->VSSetShaderResources(2,2,empty);
+    context->PSSetShaderResources(2,2,empty);
     drawPlants();
 }
