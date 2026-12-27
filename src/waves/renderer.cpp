@@ -40,8 +40,9 @@ struct Parameters {
     SeaState waves;
     Wind air;
     float blend, gridStart, pixelAngle, padding;
+    WispField wisps;
 };
-static_assert(sizeof(Step) == 48 && sizeof(Parameters) == 144);
+static_assert(sizeof(Step) == 48 && sizeof(Parameters) == 144+sizeof(WispField));
 
 uint32_t mixBits(uint32_t x) {
     x ^= x >> 16;
@@ -185,11 +186,6 @@ std::vector<uint32_t> makeNoise() {
 }
 
 // A short pre-roll can reach negative times when starting at the origin.
-double route(double seconds, uint32_t seed) {
-    const double z = std::fmod(length*double(unit(seed)) + .83*seconds,double(length));
-    return z < 0 ? z+length : z;
-}
-
 SeaState seaState(double seconds) {
     auto angle = [=](double period) { return float(tau*std::fmod(seconds/period,1.)); };
     return {angle(4.9),angle(7.3),angle(2.85),.033f+.006f*std::sin(angle(31.))};
@@ -218,7 +214,7 @@ Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::View
     // across the 8192 m origin shift, and texture motion wraps in whole tiles.
     auto cycle = [=](double period) { return std::fmod(seconds/period,1.); };
     auto phase = [&](double period) { return float(tau*cycle(period)); };
-    const double z = route(seconds,seed);
+    const double z = flightRoute(seconds,seed);
     auto offset = [=](int row) {
         return float(std::remainder(z*cellsPerMeter-row,double(length*cellsPerMeter)));
     };
@@ -240,18 +236,33 @@ Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::View
             phase(.91),phase(.43),phase(53.),phase(137.),
             weather.rippleX,weather.rippleZ,float(cycle(720.)),float(cycle(183.)),
             float(columns),float(rows),offset(state.row),offset(state.previousRow),seaState(seconds),weather.air,
-            float(1.+seconds*ticksPerSecond-double(state.tick)),gridStart,0,0};
-}
+            float(1.+seconds*ticksPerSecond-double(state.tick)),gridStart,0,0,{}};
 }
 
-void Coast::plantRoot(float along, float setback, float& x, float& y) {
+Shore sampleShore(float along) {
     const auto& samples = shoreSamples();
     const int i = int(std::floor(along));
     const auto& a = samples[unsigned(i)&(length-1)];
     const auto& b = samples[unsigned(i+1)&(length-1)];
     const float t = along-i;
-    const Shore p{std::lerp(a.position,b.position,t),std::lerp(a.exposure,b.exposure,t),
-                  std::lerp(a.bluff,b.bluff,t),std::lerp(a.shelf,b.shelf,t)};
+    return {std::lerp(a.position,b.position,t),std::lerp(a.exposure,b.exposure,t),
+            std::lerp(a.bluff,b.bluff,t),std::lerp(a.shelf,b.shelf,t)};
+}
+}
+
+double flightRoute(double seconds, uint32_t seed) {
+    const double z = std::fmod(length*double(unit(seed)) + .83*seconds,double(length));
+    return z < 0 ? z+length : z;
+}
+
+float Coast::groundHeight(float along, float x) {
+    const Shore p = sampleShore(along);
+    const float cape = capeAt(p);
+    return islandHeight(p,cape,x-p.position+3.2f*cape);
+}
+
+void Coast::plantRoot(float along, float setback, float& x, float& y) {
+    const Shore p = sampleShore(along);
     const float cape = capeAt(p);
     const float inland = setback+4*p.bluff;
     x = p.position-3.2f*cape+inland;
@@ -364,7 +375,7 @@ void Coast::advanceSurf(ViewState& state, double seconds, uint32_t seed) {
     while (state.tick < target) {
         const double time = double(++state.tick)/ticksPerSecond;
         state.previousRow = state.row;
-        state.row = int(route(time,seed)*cellsPerMeter);
+        state.row = int(flightRoute(time,seed)*cellsPerMeter);
         const int shift = initialize ? 0 : (state.row-state.previousRow+int(length)*cellsPerMeter)
                                          % (int(length)*cellsPerMeter);
         const Step params{seaState(time),weatherAt(time,seed).air,state.row,shift,int(initialize),0};
@@ -404,6 +415,8 @@ void Coast::bindGround(Surface& target, ViewState& depth) {
 void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds, uint32_t seed) {
     advanceSurf(state,seconds,seed);
     auto p = flight(aspect,seconds,seed,state);
+    const int lights = state.wisps.advance(p.wisps,*state.vegetation,seconds,seed,p.coastZ,p.daylight);
+    prepareGrove(*state.vegetation,seed,p.coastZ);
     p.pixelAngle = 1.08f/target.bounds().Height;
     context->UpdateSubresource(constants.Get(),0,nullptr,&p,0,0);
     context->IASetInputLayout(nullptr);
@@ -420,5 +433,5 @@ void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds
     ID3D11ShaderResourceView* empty[2]{};
     context->VSSetShaderResources(2,2,empty);
     context->PSSetShaderResources(2,2,empty);
-    drawPlants(*state.vegetation,seed,p.coastZ,p.eyeX,p.altitude,p.yawSin,p.yawCos,aspect);
+    drawPlants(*state.vegetation,p.wisps,lights,p.coastZ,p.eyeX,p.altitude,p.yawSin,p.yawCos,aspect);
 }

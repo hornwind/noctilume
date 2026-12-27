@@ -13,6 +13,8 @@
 - The camera rises gently ahead of steep headlands to prevent black wedges at the bottom of the view.
 - Smoother shading reduces the grid pattern in the glowing surf from above. Antialiasing softens jagged edges along the waterline.
 - Over eight minutes, sunset fades into a starry night with a distant aurora and returns.
+- Each seed brings 4–12 wisps to the forest. Most glow blue, with an occasional pink core in a violet halo. At night their light filters through leaves and spills onto trunks and sand.
+- Wisps weave low between trees, drift between groups and sometimes skim the beach. In a chase, the pursuer follows the leader’s turns a moment later, changing pace along the shore. They may part quietly, join the same or different groups, or disappear deep into the forest.
 - Use `--seed=N` to revisit the same coast and `--time=N` to start a chosen number of seconds into the flight.
 
 ### Shared runtime

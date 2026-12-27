@@ -1,3 +1,8 @@
+struct Wisp {
+    float4 location; // World x, height, eye-relative z, emitted power.
+    float4 tint;     // Linear RGB and animation phase.
+};
+
 cbuffer Flight : register(b0) {
     float aspect, altitude, pitchSin, pitchCos;
     float eyeX, yawSin, yawCos, daylight;
@@ -9,6 +14,8 @@ cbuffer Flight : register(b0) {
     float4 oceanClock;
     float4 air;
     float frameBlend, gridStart, pixelAngle;
+    Wisp wisps[12];
+    uint4 lightStrips[6];
 };
 cbuffer Step : register(b1) {
     float4 stepClock;
@@ -235,6 +242,30 @@ float4 project(float x, float y, float z) {
     return float4(x/(aspect*lens),(y*pitchCos+z*pitchSin)/lens,depth-.6,depth);
 }
 
+// Cull in eight-metre strips before evaluating the local lights. The same
+// compact list works for displaced terrain and for wind-bent vegetation.
+float4 illumination(float3 p, float3 normal, bool leaf) {
+    int strip = int(floor(p.z*.125))+1;
+    if (strip < 0 || strip >= 24) return 0;
+    uint candidates = lightStrips[strip>>2][strip&3];
+    float4 result = 0;
+    [loop] while (candidates) {
+        uint index = firstbitlow(candidates);
+        candidates &= candidates-1;
+        Wisp w = wisps[index];
+        float3 delta = w.location.xyz-p;
+        float d2 = dot(delta,delta);
+        float edge = saturate(1-d2/36);
+        float flux = w.location.w*edge*edge/(1+(leaf ? .31 : .53)*d2);
+        float facing = dot(normal,delta)*rsqrt(.04+d2);
+        float back = saturate(-facing);
+        float diffuse = leaf ? .48+.38*abs(facing)+.14*back : .12+.88*saturate(facing);
+        result.rgb += w.tint.rgb*(flux*diffuse);
+        result.a += back*edge*w.location.w;
+    }
+    return result;
+}
+
 struct Surface {
     float4 position : SV_Position;
     float3 uv : TEXCOORD0;
@@ -242,6 +273,7 @@ struct Surface {
     float4 waves : TEXCOORD2;
     float3 view : TEXCOORD3;
     float roughness : TEXCOORD4;
+    float3 pool : TEXCOORD5;
 };
 
 static const float2 texel = 1./float2(64,256);
@@ -345,6 +377,7 @@ Surface surfaceMain(uint id : SV_VertexID) {
     o.waves = float4(peaks,slope);
     o.view = float3(local.x,y,local.y);
     o.roughness = .36+.96*smoothstep(1.5,8,length(velocity));
+    o.pool = illumination(float3(uv.x,y+altitude,local.y),float3(0,1,0),false).rgb;
     return o;
 }
 
@@ -461,7 +494,8 @@ float4 shadeMain(Surface input) : SV_Target {
     float3 farLand = lerp(float3(.009,.016,.029),float3(.088,.054,.064),daylight);
     float3 farColor = lerp(farLand,farSea,water);
     color = lerp(color,farColor,haze);
-    return float4(color*color + light*(1-haze),1);
+    float3 reflected = input.pool*(1-water)*(.073+.043*grain);
+    return float4(color*color + (light+reflected)*(1-haze),1);
 }
 
 Texture2DArray<float2> leaves : register(t4);
@@ -473,6 +507,7 @@ struct Plant {
     float2 stem : TEXCOORD2;
     float fog : TEXCOORD3;
     float clearance : TEXCOORD4;
+    float4 glow : TEXCOORD5;
     float4 color : COLOR0;
 };
 
@@ -505,6 +540,22 @@ Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
     o.clearance = 1;
     o.uv = float2(.5+.5*across,t);
     o.layer = layer;
+    if (layer < 0) {
+        // A camera-facing patch at the source's depth. The ordinary plant
+        // sort interleaves its additive light with premultiplied leaf masks.
+        Wisp w = wisps[uint(shape.x)];
+        float x = dot(local,float2(yawCos,-yawSin));
+        float z = dot(local,float2(yawSin,yawCos));
+        o.position = project(x,y,z);
+        o.uv = float2(across,2*t-1);
+        float radius = 1.94+.16*sin(w.tint.w*1.7);
+        o.position.xy += o.uv*radius/float2(aspect*lens,lens);
+        o.color = w.tint;
+        o.glow.x = w.location.w*smoothstep(1,5,o.position.w)*(1-.42*smoothstep(32,92,z))
+                 *(1-smoothstep(112,178,z));
+        o.glow.y = pixelAngle*o.position.w/radius;
+        return o;
+    }
     if (layer == 0) {
         local += shape.zw*(t*(2-t));
         float2 right = normalize(float2(local.y,-local.x));
@@ -580,18 +631,59 @@ Plant plantMain(float4 anchor : POSITION, float4 shape : TEXCOORD0,
     float fog = 1-exp2(-.008*max(0,z-18));
     o.fog = fog;
     o.color = float4(lerp(tone,haze,fog),detail.w);
+    float3 normal = -float3(local.x,y,local.y)*rsqrt(.001+dot(local,local)+y*y);
+    if (layer == 0) {
+        float2 side = float2(-normal.z,normal.x);
+        normal.xz = .75*normal.xz+.66*across*side;
+        normal.y = 0;
+    }
+    o.glow = illumination(float3(local.x+eyeX,y+altitude,local.y),normal,layer > 0);
     return o;
 }
 
+float4 wispColor(Plant input) {
+    float2 p = input.uv;
+    float r2 = dot(p,p);
+    float phase = input.color.a;
+    float2 axis = float2(cos(phase),sin(phase));
+    float2 q = float2(dot(p,axis),dot(p,float2(-axis.y,axis.x)));
+    // Let two layers of the existing noise texture drift through one
+    // another. Sampling by direction stretches the outer wisps into rays.
+    float angularScale = rsqrt(.002+r2);
+    float2 direction = q*angularScale;
+    float footprint = 512*input.glow.y;
+    float4 mist = sea.SampleLevel(wrapLinear,.42*p+.09*q+float2(.017,-.036)*phase,
+                                  log2(.46*footprint));
+    float4 streak = sea.SampleLevel(wrapLinear,.19*direction+.032*p-.023*phase,
+                                    log2((.19*angularScale+.032)*footprint));
+    float2 curl = float2(mist.g-.5,mist.a-.5);
+    float2 core = p+.061*curl;
+    float body = exp2(-52*dot(core,core));
+    float spark = exp2(-235*dot(core,core));
+    float rays = .14+1.9*streak.g*streak.g+.73*streak.b;
+    float halo = exp2(-10*r2)*(.048+.096*mist.g);
+    float rim = bell((length(core)-.137-.049*curl.x)*34);
+    float veil = (halo+.057*exp2(-6*r2)*rays+.095*rim*mist.b)*saturate(1-r2);
+    bool pink = input.color.r > .5;
+    float3 aura = pink ? float3(.28,.14,1) : input.color.rgb*float3(.74,.67,1);
+    float3 heart = pink ? float3(1,.27,.39) : float3(.34,.88,1);
+    float3 light = aura*veil+input.color.rgb*body*(.31+.25*mist.g)+heart*(.38*spark);
+    return float4(light*input.glow.x,0);
+}
+
 float4 foliageMain(Plant input) : SV_Target {
+    // Take derivatives before branching so ordinary leaf pixels skip the
+    // procedural halo entirely, including both noise texture lookups.
+    float2 du = ddx(input.uv), dv = ddy(input.uv);
+    float width = max(fwidth(input.stem.x),.00001);
+    [branch] if (input.layer < 0) return wispColor(input);
     float alpha, light;
     if (input.layer == 0) {
-        float width = max(fwidth(input.stem.x),.00001);
         float2 edge = (input.stem.x+float2(1,-1)*input.stem.y)/width+.5;
         alpha = saturate(edge.x)-saturate(edge.y);
         light = alpha*(.83-.27*input.uv.x);
     } else {
-        float2 mask = leaves.Sample(wrapLinear,float3(input.uv,input.layer-1));
+        float2 mask = leaves.SampleGrad(wrapLinear,float3(input.uv,input.layer-1),du,dv);
         alpha = mask.g;
         light = mask.r;
     }
@@ -600,5 +692,10 @@ float4 foliageMain(Plant input) : SV_Target {
     float3 color = input.color.rgb;
     float premultiplied = lerp(light,alpha,.24+.76*input.fog);
     float contact = smoothstep(0,.29,input.clearance);
-    return float4(color*color*premultiplied,alpha)*(input.color.a*contact);
+    // Thin foliage scatters light from either side. Let some of a nearby
+    // backlit core through, but never transmit it through solid bark.
+    float tissue = input.layer > 0 ? .19*alpha+.81*light : .58*light;
+    float transmission = input.layer > 0 ? .36*saturate(input.glow.a) : 0;
+    float3 scatter = input.glow.rgb*float3(.168,.32,.205)*tissue*(1-input.fog);
+    return float4(color*color*premultiplied+scatter,alpha*(1-transmission))*(input.color.a*contact);
 }

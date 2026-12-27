@@ -87,7 +87,7 @@ float deflection(float length, float radius, float modulus, float area, float lo
     return 15.f*area*length*length*length/(loadFactor*modulus*(turn/8)*r2*r2);
 }
 
-// Each instance is a bent frond, a trunk, a cluster of leaves or a tuft.
+// Layer -1 is an emissive wisp, 0 a trunk, positive layers are leaf masks.
 // Coordinates are relative to the patch along the route, even at the seam.
 struct Part {
     float x,y,z,layer;
@@ -104,7 +104,7 @@ struct Group {
 
 struct Patch {
     int id = -1;
-    int groups,parts;
+    int groups,parts,trunks;
     Group group[trees+shrubs+grasses];
     Part part[maxParts];
 };
@@ -131,7 +131,7 @@ Site site(uint32_t seed, int block, int i) {
 
 struct Vegetation {
     Patch patches[blocks];
-    Visible visible[blocks*(trees+shrubs+grasses)];
+    Visible visible[blocks*(trees+shrubs+grasses)+WispField::limit];
 
     void grow(Patch& patch, int block, uint32_t seed) {
         patch.id = block;
@@ -231,6 +231,7 @@ struct Vegetation {
             }
         }
 
+        patch.trunks = patch.groups;
         // Scatter offspring around independent parent points. Allow a drift
         // to cross a patch boundary instead of clipping it to a rectangle.
         for (bool grass : {false,true}) {
@@ -301,7 +302,7 @@ void Coast::preparePlants() {
     check(device->CreateInputLayout(format,UINT(std::size(format)),waves_plant,sizeof waves_plant,&plantLayout),
           L"Create plant instance layout");
     D3D11_BUFFER_DESC desc{};
-    desc.ByteWidth = blocks*maxParts*sizeof(Part);
+    desc.ByteWidth = (blocks*maxParts+WispField::limit)*sizeof(Part);
     desc.Usage = D3D11_USAGE_DYNAMIC;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
@@ -366,14 +367,60 @@ void Coast::preparePlants() {
     check(device->CreateDepthStencilState(&depth,&readDepth),L"Create foliage terrain test");
 }
 
-void Coast::drawPlants(Vegetation& grove, uint32_t seed, float along, float eye,
-                       float altitude, float yawSin, float yawCos, float aspect) {
+void Coast::prepareGrove(Vegetation& grove, uint32_t seed, float along) {
     const int first = int(along/span)-5;
-    int count = 0;
     for (int i = first; i < first+blocks; ++i) {
         Patch& patch = grove.patches[i&(blocks-1)];
         const int id = i&(loop-1);
         if (patch.id != id) grove.grow(patch,id,seed);
+    }
+}
+
+void Coast::avoidTrees(const Vegetation& grove, float origin, float height,
+                       Point& position, Point& velocity) {
+    // Only the leading tree groups in the current and adjacent patches can
+    // intersect a short lookahead. Use the same curved trunk as plantMain.
+    const int block = int(std::floor((origin+position.y)/span));
+    for (int b = block-1; b <= block+1; ++b) {
+        const Patch& patch = grove.patches[b&(blocks-1)];
+        const float offset = b*span-origin;
+        for (int j = 0; j < patch.trunks; ++j) {
+            const Part& trunk = patch.part[patch.group[j].first];
+            const float t = (height-trunk.y)/trunk.height;
+            if (t > 1.08f) continue;
+            const float lean = t*(2-t);
+            const Point delta = position-Point{trunk.x+lean*trunk.dx,offset+trunk.z+lean*trunk.dz};
+            const float d2 = delta.x*delta.x+delta.y*delta.y;
+            if (d2 > 12.25f) continue;
+            const float d = std::sqrt(d2);
+            const Point normal = d > .0001f ? delta*(1/d) : Point{1,0};
+            const float radius = trunk.width*(1-.59f*t)+.46f;
+            if (d < radius) position = position+normal*(radius-d);
+            const float approach = -(normal.x*velocity.x+normal.y*velocity.y);
+            if (approach <= 0) continue;
+            const float risk = std::clamp((radius+.72f*approach+.38f-d)*1.8f,0.f,1.f);
+            const Point tangent{-normal.y,normal.x};
+            const float sign = tangent.x*velocity.x+tangent.y*velocity.y < 0 ? -1.f : 1.f;
+            velocity = velocity+(normal+tangent*(.8f*sign))*(risk*approach);
+        }
+    }
+}
+
+void Coast::drawPlants(Vegetation& grove, const WispField& field, int lightCount, float along, float eye,
+                       float altitude, float yawSin, float yawCos, float aspect) {
+    const int first = int(along/span)-5;
+    int count = 0;
+    Part sprites[WispField::limit]{};
+    for (int i = 0; i < lightCount; ++i) {
+        const auto& w = field.lights[i];
+        const float x = w.x-eye;
+        auto& sprite = sprites[i];
+        sprite = {w.x,w.y,w.z,-1.f};
+        sprite.width = float(i);
+        grove.visible[count++] = {&sprite,1,0,x*x+w.z*w.z,1};
+    }
+    for (int i = first; i < first+blocks; ++i) {
+        const Patch& patch = grove.patches[i&(blocks-1)];
         const float offset = i*span-along;
         for (int j = 0; j < patch.groups; ++j) {
             const auto& g = patch.group[j];

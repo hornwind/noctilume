@@ -1,9 +1,10 @@
 #pragma once
 #include "runtime/graphics.h"
+#include "wisps.h"
 #include <cstdint>
 #include <memory>
 
-struct Vegetation;
+double flightRoute(double seconds, uint32_t seed);
 
 class Coast final : public Graphics {
 public:
@@ -15,6 +16,7 @@ public:
         ViewState();
         ~ViewState();
         std::unique_ptr<Vegetation> vegetation;
+        WispFlight wisps;
         Ptr<ID3D11DepthStencilView> view;
         UINT width = 0, height = 0;
         Water current, next;
@@ -26,10 +28,15 @@ public:
 
 private:
     friend struct Vegetation;
+    friend struct WispFlight;
     void preparePlants();
-    void drawPlants(Vegetation& grove, uint32_t seed, float along, float eye,
+    static void prepareGrove(Vegetation& grove, uint32_t seed, float along);
+    static void avoidTrees(const Vegetation& grove, float origin, float height,
+                           flora::Point& position, flora::Point& velocity);
+    void drawPlants(Vegetation& grove, const WispField& field, int lightCount, float along, float eye,
                     float altitude, float yawSin, float yawCos, float aspect);
     static void plantRoot(float along, float setback, float& x, float& y);
+    static float groundHeight(float along, float x);
     void bindGround(Surface& target, ViewState& state);
     void advanceSurf(ViewState& state, double seconds, uint32_t seed);
     Ptr<ID3D11ComputeShader> surf;

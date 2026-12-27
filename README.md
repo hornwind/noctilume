@@ -27,6 +27,19 @@ the blue plankton glow until it fades, leaving the exposed sand dark.
 Sunset fades into night and returns over eight minutes, with a distant aurora
 during the dark part of the flight.
 
+Each seed gives the forest 4–12 wandering wisps. Each follows its own long,
+low path along the coast, weaving between trunks roughly 0.75–2.25 metres
+above the ground. When one darts away, a neighbour can give chase a moment
+later, tracing the bends in its path at a changing pace before peeling away.
+Some chases last nearly half a minute along the shore. The wisps may drift
+apart, join the same group or split up to follow different groups. Rarely,
+they slip deep into the forest and their glow fades behind the leaves.
+Occasionally a wisp leaves its companions to join another group farther down the coast.
+A few venture out over the beach. Most glow blue, with a
+rare pink core inside a violet halo. At night their light picks out fronds,
+filters through leaves and falls on the sand. The moving camera and dense
+canopy can hide some or all of them at any given moment.
+
 ```bat
 build\Waves.exe --windowed --seed=42
 build\Waves.exe --windowed --seed=42 --time=230
@@ -211,7 +224,7 @@ controls, renderer and shaders. Waves registers its sources in `CMakeLists.txt`
 as follows.
 
 ```cmake
-add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp src/waves/plants.cpp)
+add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp src/waves/plants.cpp src/waves/wisps.cpp)
 embed_shaders(Waves shaders/waves.hlsl vs_5_0 sky surface plant)
 embed_shaders(Waves shaders/waves.hlsl ps_5_0 atmosphere shade foliage)
 ```
@@ -258,8 +271,8 @@ The matching changelog section becomes the release description.
 | `src/simulation/scene.h` | Scene state and fixed frame buffers |
 | `src/renderer/` | Noctilume shaders, batches and drawing |
 | `shaders/glow.hlsl` | Light, aurora and nebula shading |
-| `src/waves/` | Waves application, flight path, procedural textures, terrain grid and plant geometry |
-| `shaders/waves.hlsl` | Sky, coast, water displacement and bioluminescence |
+| `src/waves/` | Waves application, flight path, procedural textures, terrain grid, plant geometry and wisp motion |
+| `shaders/waves.hlsl` | Sky, coast, water displacement, bioluminescence and local wisp lighting |
 
 The CPU samples the scene into fixed arrays. D3D11 draws curves and instanced glows with maximum and screen blending. The render loop targets 30 FPS, waits for frame deadlines and DXGI back pressure, and caps each render surface at 1920 × 1080. Rendering pauses when the window is minimized, the session is locked or the display turns off.
 
