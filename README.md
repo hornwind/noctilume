@@ -10,10 +10,12 @@ The built executable embeds its shaders and uses the static C++ runtime. It can 
 
 ## Waves
 
-Run `build\Waves.exe` for a separate, continuous flight along a wild coastline.
-The camera descends to the surf and climbs over the coves. Blue plankton lights
-up in breaking waves and on wet sand. Sunset fades into night and returns over
-eight minutes, with a distant aurora during the dark part of the flight.
+Run `build\Waves.exe` for a continuous flight along an uninhabited Pacific
+coral island. The camera descends to the surf and climbs over sandy coves.
+Low grasses, shrubs and occasional palms grow inland of the open beach.
+Blue plankton glows in the shallows as gentle waves wash over the sand.
+Sunset fades into night and returns over eight minutes, with a distant aurora
+during the dark part of the flight.
 
 ```bat
 build\Waves.exe --windowed --seed=42
@@ -199,14 +201,14 @@ controls, renderer and shaders. Waves registers its sources in `CMakeLists.txt`
 as follows.
 
 ```cmake
-add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp)
-embed_shaders(Waves shaders/waves.hlsl vs_5_0 sky surface)
-embed_shaders(Waves shaders/waves.hlsl ps_5_0 atmosphere shade)
+add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp src/waves/plants.cpp)
+embed_shaders(Waves shaders/waves.hlsl vs_5_0 sky surface plant)
+embed_shaders(Waves shaders/waves.hlsl ps_5_0 atmosphere shade foliage)
 ```
 
 The FXC entry points for the water and terrain are `surfaceMain` and `shadeMain`.
 The renderer includes `<waves_surface.h>` and `<waves_shade.h>` alongside the sky
-shaders from the target's private shader directory.
+and vegetation shaders from the target's private shader directory.
 After configuring, build just that executable with `cmake --build build --target Waves`.
 
 1. Implement [runtime::Application](src/runtime/application.h) and call
@@ -246,7 +248,7 @@ The matching changelog section becomes the release description.
 | `src/simulation/scene.h` | Scene state and fixed frame buffers |
 | `src/renderer/` | Noctilume shaders, batches and drawing |
 | `shaders/glow.hlsl` | Light, aurora and nebula shading |
-| `src/waves/` | Waves application, flight path, procedural textures and grid |
+| `src/waves/` | Waves application, flight path, procedural textures, terrain grid and plant geometry |
 | `shaders/waves.hlsl` | Sky, coast, water displacement and bioluminescence |
 
 The CPU samples the scene into fixed arrays. D3D11 draws curves and instanced glows with maximum and screen blending. The render loop targets 30 FPS, waits for frame deadlines and DXGI back pressure, and caps each render surface at 1920 × 1080. Rendering pauses when the window is minimized, the session is locked or the display turns off.

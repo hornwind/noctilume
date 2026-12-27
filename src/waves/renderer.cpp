@@ -137,12 +137,11 @@ Coast::Coast() {
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     check(device->CreateBuffer(&cb,nullptr,&constants),L"Create flight parameters");
 
-    // Draw the far rows first, so nearer crests and rocks hide the water
-    // behind them without a depth attachment. Both axes include their ends.
+    // Both axes include their ends. Draw near rows first for early depth rejection.
     static_assert((columns+1)*(rows+1) <= 65536);
     std::vector<uint16_t> grid;
     grid.reserve(columns*rows*6);
-    for (unsigned j = rows; j > 0; --j) {
+    for (unsigned j = 1; j <= rows; ++j) {
         for (unsigned i = 0; i < columns; ++i) {
             const unsigned k = j*(columns+1)+i;
             for (unsigned v : {k,k+1,k-columns-1,k-columns-1,k+1,k-columns})
@@ -189,6 +188,7 @@ Coast::Coast() {
     rs.DepthClipEnable = TRUE;
     check(device->CreateRasterizerState(&rs,&raster),L"Create coast rasterizer");
 
+    preparePlants();
     context->RSSetState(raster.Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->IASetIndexBuffer(indices.Get(),DXGI_FORMAT_R16_UINT,0);
@@ -201,13 +201,36 @@ Coast::Coast() {
     context->PSSetSamplers(0,1,sampler.GetAddressOf());
 }
 
-void Coast::draw(float aspect, double seconds, uint32_t seed) {
+void Coast::bindGround(Surface& target, Depth& depth) {
+    const UINT w = UINT(target.bounds().Width), h = UINT(target.bounds().Height);
+    if (depth.width != w || depth.height != h) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_D16_UNORM;
+        desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        Ptr<ID3D11Texture2D> texture;
+        check(device->CreateTexture2D(&desc,nullptr,&texture),L"Create island depth buffer");
+        check(device->CreateDepthStencilView(texture.Get(),nullptr,depth.view.ReleaseAndGetAddressOf()),
+              L"Create island depth view");
+        depth.width = w;
+        depth.height = h;
+    }
+    context->ClearDepthStencilView(depth.view.Get(),D3D11_CLEAR_DEPTH,1.f,0);
+    target.bindTarget(context.Get(),depth.view.Get());
+}
+
+void Coast::draw(Surface& target, Depth& depth, float aspect, double seconds, uint32_t seed) {
     const auto p = flight(aspect,seconds,seed);
     context->UpdateSubresource(constants.Get(),0,nullptr,&p,0,0);
+    context->IASetInputLayout(nullptr);
     context->VSSetShader(sky.Get(),nullptr,0);
     context->PSSetShader(atmosphere.Get(),nullptr,0);
     context->Draw(3,0);
+    bindGround(target,depth);
     context->VSSetShader(surface.Get(),nullptr,0);
     context->PSSetShader(shade.Get(),nullptr,0);
     context->DrawIndexed(columns*rows*6,0,0);
+    drawPlants();
 }

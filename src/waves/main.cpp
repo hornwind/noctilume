@@ -17,15 +17,16 @@ Escape exits. In fullscreen, 1-9 select a display and 0 restores all displays.
 
 struct Flight final : runtime::View {
     Coast& coast;
+    Coast::Depth depth;
     uint32_t seed;
     double seconds;
 
     Flight(Coast& renderer, uint32_t seedValue, double start)
         : coast(renderer), seed(seedValue), seconds(start) {}
 
-    void draw(Graphics::Surface&, float aspect, double dt) override {
+    void draw(Graphics::Surface& target, float aspect, double dt) override {
         seconds += dt;
-        coast.draw(aspect,seconds,seed);
+        coast.draw(target,depth,aspect,seconds,seed);
     }
 };
 

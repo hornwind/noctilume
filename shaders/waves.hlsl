@@ -105,10 +105,28 @@ float4 atmosphereMain(Sky input) : SV_Target {
         *(1-smoothstep(.51,.67,density))*exp2(-h*6),clouds*.94);
     float coast = sea.Sample(wrapLinear,float2(p.x*.19+seedX,.45)).g;
     float ridge = .003 + .012*coast + smoothstep(-.14,.55,p.x)
-                * (.12+.17*coast+.045*sin(p.x*11+seedY*6));
+                * (.019+.047*coast+.012*sin(p.x*11+seedY*6));
     float3 hill = lerp(float3(.009,.016,.029),float3(.088,.054,.064),daylight);
     skyColor = lerp(hill,skyColor,smoothstep(ridge-.002,ridge+.001,h));
     return float4(skyColor*skyColor,1);
+}
+
+float capeAt(float4 profile) {
+    return smoothstep(.54,.91,profile.y)*(1-smoothstep(.22,.79,profile.w));
+}
+
+// Low coral terraces rise beyond the strand. Plants sample this same profile
+// at their fixed roots, independently of the camera's terrain tessellation.
+float islandHeight(float inland, float4 profile, float cape) {
+    float foot = lerp(6+10*profile.z,1.8,cape);
+    float dune = smoothstep(foot,foot+10+15*profile.w,inland);
+    float shelf = cape*smoothstep(1.4,6.2,inland);
+    return .058*min(22,inland) + shelf*.93 + dune*(.77+2.35*profile.y);
+}
+
+float4 project(float x, float y, float z) {
+    float depth = z*pitchCos - y*pitchSin;
+    return float4(x/(aspect*lens),(y*pitchCos+z*pitchSin)/lens,depth-.6,depth);
 }
 
 struct Surface {
@@ -140,9 +158,10 @@ Surface surfaceMain(uint id : SV_VertexID) {
     float4 stone = sea.SampleLevel(wrapLinear,(uv+warp)/64 + seed,lod+2);
     // Exposed points extend the shoreline itself. A separate height mask
     // would leave isolated triangles poking through the sea as the grid moves.
-    float cape = smoothstep(.54,.91,exposure)*(1-smoothstep(.22,.79,profile.w));
-    float d = profile.x-uv.x - 3.2*cape + (.7+1.6*exposure)*(cove.g-.5)
-            + (.18+.61*exposure)*(stone.g-.5);
+    float cape = capeAt(profile);
+    float shore = profile.x-uv.x - 3.2*cape;
+    float d = shore + smoothstep(-6,-2,shore)*((.7+1.6*exposure)*(cove.g-.5)
+            + (.18+.61*exposure)*(stone.g-.5));
     float shoal = smoothstep(13,1,d);
     float run = .63 + .46*sin(breaker+.66*sin(123*a)+1.4*cove.g)
               + .17*sin(swell+sin(202*a)) + .12*sin(tide+sin(61*a));
@@ -157,21 +176,17 @@ Surface surfaceMain(uint id : SV_VertexID) {
     float seaHeight = (.032*secondary + .023*primary + .007*primary*primary + .009*ripple)
                     * smoothstep(.1,2.4,edge) + .058*run*(1-smoothstep(0,2.4,d));
     // Keep the beach fixed while the shallow water runs up and drains away.
-    float foot = lerp(4+13*profile.z+5*cove.a,1.8,cape);
-    float bluff = smoothstep(foot,foot+17+27*profile.w,-d);
-    float shelf = cape*smoothstep(1.4,6.2,-d);
-    float land = -.058*d + shelf*(.72+.57*stone.a) + bluff*(1+exposure*13+9*cove.g);
+    float land = islandHeight(-d,profile,cape);
     float height = max(land,seaHeight);
     float y = height-altitude;
-    float depth = z*pitchCos - y*pitchSin;
     Surface o;
-    o.position = float4(x/(aspect*lens),(y*pitchCos+z*pitchSin)/lens,0,depth);
+    o.position = project(x,y,z);
     o.uv = uv;
     // The short wavelets bend along the contours as they enter the shallows.
     float wavelet = 2.85*d + breaker + .68*sin(172*a) + .43*secondary
                   + 1.5*(stone.a-.5) + 2.1*profile.w;
     // Interpolate phase, not the sampled peaks of a narrow crest.
-    o.beach = float4(d,wavelet,saturate(bluff+shelf),seaHeight-land);
+    o.beach = float4(d,wavelet,profile.z,seaHeight-land);
     o.waves = float4(primary,secondary,ripple,.024*cos(phase)+.016*cos(swellPhase.x)+.014*cos(swellPhase.y));
     o.view = float3(local.x,y,local.y);
     return o;
@@ -180,7 +195,6 @@ Surface surfaceMain(uint id : SV_VertexID) {
 float4 shadeMain(Surface input) : SV_Target {
     float2 uv = input.uv;
     float d = input.beach.x;
-    float cliff = input.beach.z;
     float distance = length(input.view);
     float2 flow = float2(-drift,wash);
     float4 chopMap = sea.Sample(wrapLinear,uv*float2(.125,.03125)+seed+flow);
@@ -210,11 +224,18 @@ float4 shadeMain(Surface input) : SV_Target {
     float skyReflection = bell((u+.48+slope)*1.85)*bell((grazing-.86+.43*slope)*7);
     ocean += (1-daylight)*float3(.008,.066,.059)*skyReflection*(.4+chopMap.g);
     float dune = sea.Sample(wrapLinear,uv/64+seed).g;
-    float3 beach = lerp(float3(.014,.019,.026),float3(.079,.058,.052),daylight)
-                 * (.19+.35*sand.g+.19*grain+.51*dune);
-    float slick = smoothstep(-2.2,0,d);
-    beach += slick*daylight*float3(.13,.072,.034)*grazing;
-    beach *= lerp(float3(1,1,1),float3(.69,.75,.86),cliff);
+    // The high-water mark and coral grains stay on the sand as waves recede.
+    float strandline = d+2.35+.91*(dune-.5)+.19*(sand.g-.5);
+    float flecks = smoothstep(.72,.93,.62*grain+.38*sand.r);
+    float3 beach = lerp(float3(.032,.042,.058),float3(.204,.158,.121),daylight)
+                 * (.41+.22*sand.g+.16*grain+.34*dune+.27*flecks);
+    float slick = smoothstep(-.73,.78,strandline);
+    beach *= 1-.39*slick-.12*bell(strandline*4);
+    beach += slick*daylight*float3(.12,.068,.035)*grazing;
+    float grassLine = 11.6 + 4*input.beach.z + 7*(dune-.5) + 1.8*(sand.g-.5);
+    float cover = smoothstep(grassLine,grassLine+3.1,-d);
+    float3 scrub = lerp(float3(.016,.029,.031),float3(.108,.109,.063),daylight);
+    beach = lerp(beach,scrub*(.36+.84*dune+.32*grain),cover);
     float3 color = lerp(beach,ocean,water);
 
     // A bright advancing lip and a thin, aerated sheet behind it.
@@ -249,4 +270,74 @@ float4 shadeMain(Surface input) : SV_Target {
     float3 farColor = lerp(farLand,farSea,water);
     color = lerp(color,farColor,haze);
     return float4(color*color + light*(1-haze),1);
+}
+
+struct Plant {
+    float4 position : SV_Position;
+    float3 color : COLOR0;
+};
+
+float3 variation(uint key) {
+    uint3 bits = key*uint3(747796405u,1597334677u,2246822519u) + uint3(17,457,851);
+    bits = (bits^(bits>>16))*0x7feb352du;
+    return float3((bits^(bits>>15))>>8)*(1./16777216.);
+}
+
+Plant plantMain(float3 vertex : POSITION, float3 material : TEXCOORD,
+                uint instance : SV_InstanceID) {
+    // Two independently sized plants can share a patch. Only their world
+    // coordinates and seed determine whether it is occupied, never the view.
+    bool palm = material.z < 1.5;
+    bool bush = material.z == 2;
+    float span = palm ? 64 : (bush ? 8 : 4);
+    float cell = floor(coastZ/span) + int(instance/2) - 1;
+    uint id = uint(cell*span+8192)&8191u;
+    uint key = id + uint(seedX*16777216) + uint(span)*149u;
+    float3 group = variation(key);
+    bool companion = (instance&1u)!=0;
+    float3 shape = variation(key + (companion ? 2251u : 521u));
+    float along = (cell+.15+.65*group.x)*span;
+    if (companion) along += (palm ? 4.5 : (bush ? 1.3 : .68))*(1+shape.z);
+    float forward = along-coastZ;
+    float limit = palm ? 248 : (bush ? 106 : 61);
+    float chance = palm ? .79 : (bush ? .58 : .91);
+    if (companion) chance *= palm ? .52 : .67;
+    Plant o = (Plant)0;
+    if (group.y > chance || forward > limit || forward < -3) {
+        o.position = float4(-2,0,0,1);
+        return o;
+    }
+
+    float4 profile = coastline.SampleLevel(wrapLinear,(along+.5)/8192,0);
+    float cape = capeAt(profile);
+    float setback = (palm ? 12.4 : (bush ? 12.5 : 11.4)) + 4*profile.z
+                  + group.z*(palm ? 6.5 : 4.7) + 2.4*(shape.z-.5);
+    if (palm && companion) setback -= 3.1;
+    float2 root = float2(profile.x-3.2*cape+setback-eyeX,forward);
+    float height = islandHeight(setback,profile,cape);
+    float scale = (.67+.62*shape.x)*(1-smoothstep(.76*limit,limit,forward));
+    if (palm) scale *= companion ? .79 : .94;
+    float angle = palm ? 3.141593+2.82*(shape.y-.5) : 6.283185*shape.y;
+    float s,c;
+    sincos(angle,s,c);
+    float2 offset = float2(c*vertex.x-s*vertex.z,s*vertex.x+c*vertex.z);
+    float breeze = sin(2*chop+6.283185*group.z) + .43*sin(3*swell+4*shape.x);
+    if (palm) offset.x -= (.04+.23*shape.z)*vertex.y;
+    offset.x += .048*breeze*material.y;
+    float2 local = root+offset*scale;
+    float x = dot(local,float2(yawCos,-yawSin));
+    float z = dot(local,float2(yawSin,yawCos));
+    o.position = project(x,height+vertex.y*scale-altitude,z);
+
+    float3 dusk = material.z == 0 ? float3(.122,.078,.051) : float3(.068,.098,.048);
+    if (!palm) dusk = bush ? float3(.094,.118,.053) : float3(.159,.153,.078);
+    float3 tone = lerp(float3(.014,.024,.024),dusk,daylight)*material.x;
+    float3 haze = lerp(float3(.009,.016,.029),float3(.088,.054,.064),daylight);
+    tone = lerp(tone,haze,1-exp2(-.008*max(0,z-18)));
+    o.color = tone*tone;
+    return o;
+}
+
+float4 foliageMain(Plant input) : SV_Target {
+    return float4(input.color,1);
 }
