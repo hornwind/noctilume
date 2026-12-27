@@ -2,12 +2,21 @@ cbuffer Flight : register(b0) {
     float aspect, altitude, pitchSin, pitchCos;
     float eyeX, yawSin, yawCos, daylight;
     float coastZ, tileZ, seedX, seedY;
-    float swell, breaker, chop, tide;
+    float swell, chop, skyGlow, band;
     float drift, wash, wind, curtain;
-    float columns, rows, skyGlow, band;
+    float columns, rows, rowOffset, previousOffset;
+    float4 oceanClock;
+    float frameBlend;
+};
+cbuffer Step : register(b1) {
+    float4 stepClock;
+    int stepRow, shiftRows, initialize, unused;
 };
 Texture2D<float4> sea : register(t0);
 Texture1D<float4> coastline : register(t1);
+Texture2D<float4> surfField : register(t2);
+Texture2D<float4> previousSurf : register(t3);
+RWTexture2D<float4> nextSurf : register(u0);
 SamplerState wrapLinear : register(s0);
 
 static const float lens = .54;
@@ -115,13 +124,87 @@ float capeAt(float4 profile) {
     return smoothstep(.54,.91,profile.y)*(1-smoothstep(.22,.79,profile.w));
 }
 
+// Three incident wave trains. Integrate 1/sqrt(g*h) over the sloping
+// shelf so that the crests slow and turn without drifting apart over time.
+// Beyond 10 m the wave numbers approach their deep-water values.
+static const float3 omega = float3(1.28228,.86071,2.20463);
+static const float3 deepK = float3(.158,.059,.471);
+static const float3 amplitude = float3(.016,.011,.006);
+static const float grade = .058;
+
+float3 wavePhase(float d, float shoreX, float a, float3 clock) {
+    float travel = 2.6515*(sqrt(clamp(d+.7,.15,10.7))-.83666);
+    float offshore = max(0,d-10);
+    float transition = offshore/(1+offshore/19);
+    float3 angle = float3(73,-61,201)*a + float3(.65,-.84,.49)*sin(37*a);
+    return clock + angle + omega*(travel+.4053*transition)
+           + deepK*(offshore-transition-shoreX);
+}
+
+// Local-inertial shallow water equations on a shore-following grid.
+// Each cell stores surface elevation, velocities on the two positive
+// faces and the remaining plankton light. A shared face has identical
+// flux in both adjacent cells, including at the wet/dry boundary.
+static const float dtOverDx = 4./30.;
+float2 faceFlow(float left, float right, float speed, float bedL, float bedR) {
+    float sill = max(bedL,bedR);
+    float h = max(0,max(left,right)-sill);
+    float velocity = speed*(.994-.078*saturate(1-10*h))
+                   + (9.81*dtOverDx)*(max(left,sill)-max(right,sill));
+    velocity = clamp(velocity,-.76,.76)*saturate(500*h);
+    // Limit each donor to its available water. Four outgoing faces at
+    // the speed cap can drain at most 41 percent of a cell in one tick.
+    float donor = velocity > 0 ? left-bedL : right-bedR;
+    return float2(velocity,velocity*max(0,min(h,donor)));
+}
+
+[numthreads(8,8,1)]
+void surfMain(uint3 id : SV_DispatchThreadID) {
+    // 64 x 256 cells at 25 cm. Track the camera in whole rows, retaining
+    // 8 m behind it. The outer rows and offshore edge absorb reflections.
+    int2 cell = int2(id.xy);
+    float d = (cell.x-12)*.25;
+    float bed = -grade*d;
+    int2 p = cell+int2(0,shiftRows);
+    float forcing = max(smoothstep(8,12,d),1-smoothstep(1,19,min(cell.y,255-p.y)));
+    if (initialize || cell.x == 0) forcing = 1;
+    float4 result = 0;
+    [branch] if (forcing < 1) {
+        float4 c = surfField[p];
+        float4 l = surfField[p-int2(1,0)], r = surfField[p+int2(1,0)];
+        float4 b = surfField[p-int2(0,1)], t = surfField[p+int2(0,1)];
+        float2 west = faceFlow(l.x,c.x,l.y,bed+grade*.25,bed);
+        float2 east = faceFlow(c.x,r.x,c.y,bed,bed-grade*.25);
+        float2 south = faceFlow(b.x,c.x,b.z,bed,bed);
+        float2 north = faceFlow(c.x,t.x,c.z,bed,bed);
+        float change = dtOverDx*(west.y-east.y+south.y-north.y);
+        float h = max(0,c.x-bed+change);
+        float2 flow = .5*float2(west.x+east.x,south.x+north.x);
+        float2 upstream = float2(flow.x > 0 ? l.w : r.w,flow.y > 0 ? b.w : t.w);
+        float trail = c.w + dtOverDx*dot(abs(flow),upstream-c.w);
+        float agitation = dot(flow,flow)*4 + abs(change)*52;
+        float light = max(.963*trail,smoothstep(.018,.36,agitation));
+        result = float4(bed+min(h,max(0,.15-bed)),east.x,north.x,light*saturate(180*h));
+    }
+    [branch] if (forcing > 0) {
+        float z = (stepRow+cell.y-32)*.25;
+        float4 profile = coastline.SampleLevel(wrapLinear,(z+.5)/8192,0);
+        float3 phase = wavePhase(d,profile.x-3.2*capeAt(profile),z*(6.28318530718/8192.),stepClock.xyz);
+        float eta = dot(amplitude,sin(phase));
+        float speed = -eta*sqrt(9.81/max(.08,stepClock.w-bed));
+        float4 incident = float4(max(bed,stepClock.w+eta),speed,0,0);
+        result = lerp(result,incident,forcing);
+    }
+    nextSurf[cell] = result;
+}
+
 // Low coral terraces rise beyond the strand. Plants sample this same profile
 // at their fixed roots, independently of the camera's terrain tessellation.
 float islandHeight(float inland, float4 profile, float cape) {
     float foot = lerp(6+10*profile.z,1.8,cape);
     float dune = smoothstep(foot,foot+10+15*profile.w,inland);
     float shelf = cape*smoothstep(1.4,6.2,inland);
-    return .058*min(22,inland) + shelf*.93 + dune*(.77+2.35*profile.y);
+    return grade*min(22,inland) + shelf*.93 + dune*(.77+2.35*profile.y);
 }
 
 float4 project(float x, float y, float z) {
@@ -162,19 +245,41 @@ Surface surfaceMain(uint id : SV_VertexID) {
     float shore = profile.x-uv.x - 3.2*cape;
     float d = shore + smoothstep(-6,-2,shore)*((.7+1.6*exposure)*(cove.g-.5)
             + (.18+.61*exposure)*(stone.g-.5));
-    float shoal = smoothstep(13,1,d);
-    float run = .63 + .46*sin(breaker+.66*sin(123*a)+1.4*cove.g)
-              + .17*sin(swell+sin(202*a)) + .12*sin(tide+sin(61*a));
-    float edge = d+run;
-    float offshore = lerp(d,-uv.x, .50);
-    float phase = lerp(offshore,d,shoal)*.87 + breaker + 1.45*cove.g
-                + .62*sin(123*a) + .38*sin(swell+sin(202*a));
-    float2 swellPhase = float2(.51*offshore+swell+sin(84*a),1.57*d+chop+sin(294*a));
-    float primary = sin(phase);
-    float secondary = sin(swellPhase.x);
-    float ripple = sin(swellPhase.y);
-    float seaHeight = (.032*secondary + .023*primary + .007*primary*primary + .009*ripple)
-                    * smoothstep(.1,2.4,edge) + .058*run*(1-smoothstep(0,2.4,d));
+    float3 phase = wavePhase(d,profile.x-3.2*cape,a,oceanClock.xyz);
+    float3 peaks, orbit;
+    sincos(phase,peaks,orbit);
+    float seaHeight = oceanClock.w + dot(amplitude,peaks);
+    float slope = dot(amplitude*orbit,lerp(omega*.48,deepK,smoothstep(4,32,d)));
+    // Horizontal Gerstner orbits fade out where the shallow solver takes over.
+    float3 excursion = amplitude*orbit*smoothstep(7,17,d);
+    float2 offset = float2(-dot(excursion,float3(.94,.78,.95)),
+                            dot(excursion,float3(.33,-.62,.31)));
+    local += offset;
+    uv += offset;
+    x += dot(offset,float2(yawCos,-yawSin));
+    z += dot(offset,float2(yawSin,yawCos));
+
+    float2 cell = float2(12+4*d,32+4*local.y);
+    float weight = smoothstep(-2.8,-2.1,d)*(1-smoothstep(7,11,d))
+                 * smoothstep(2,26,min(cell.y,255-cell.y));
+    float activity = 0;
+    [branch] if (weight > 0) {
+        float2 scale = 1./float2(64,256);
+        float4 now = surfField.SampleLevel(wrapLinear,(cell+float2(.5,.5+rowOffset))*scale,0);
+        float4 prev = previousSurf.SampleLevel(wrapLinear,(cell+float2(.5,.5+previousOffset))*scale,0);
+        float4 flow = lerp(prev,now,frameBlend);
+        // Dry cells store the bed elevation. Give them negative signed depth
+        // so the antialiased water mask leaves dry sand completely untouched.
+        float wet = smoothstep(.0005,.006,flow.x+grade*d);
+        seaHeight = lerp(seaHeight,flow.x-.006*(1-wet),weight);
+        activity = weight*flow.w;
+        // Use the simulated crest and shoreward flow for the reflection
+        // and light bands here, including when a wave reverses direction.
+        float rise = clamp(39*(flow.x-oceanClock.w),-1,1);
+        float rush = clamp(-6*flow.y,-1,1);
+        peaks = lerp(peaks,float3(rise,rush,.55*rise+.65*rush),weight);
+        slope = lerp(slope,-.065*flow.y+.03*flow.z,weight);
+    }
     // Keep the beach fixed while the shallow water runs up and drains away.
     float land = islandHeight(-d,profile,cape);
     float height = max(land,seaHeight);
@@ -187,12 +292,8 @@ Surface surfaceMain(uint id : SV_VertexID) {
     float2 broadUV = float2(23*island.x-13*island.y,13*island.x+23*island.y);
     float broad = sea.SampleLevel(wrapLinear,broadUV+seed,lod).a-.5;
     o.uv = float3(uv,broad);
-    // The short wavelets bend along the contours as they enter the shallows.
-    float wavelet = 2.85*d + breaker + .68*sin(172*a) + .43*secondary
-                  + 1.5*(stone.a-.5) + 2.1*profile.w;
-    // Interpolate phase, not the sampled peaks of a narrow crest.
-    o.beach = float4(d,wavelet,profile.z,seaHeight-land);
-    o.waves = float4(primary,secondary,ripple,.024*cos(phase)+.016*cos(swellPhase.x)+.014*cos(swellPhase.y));
+    o.beach = float4(d,activity,profile.z,seaHeight-land);
+    o.waves = float4(peaks,slope);
     o.view = float3(local.x,y,local.y);
     return o;
 }
@@ -232,7 +333,7 @@ float4 shadeMain(Surface input) : SV_Target {
     float depth = input.beach.w;
     float footprint = max(.004,fwidth(depth));
     float water = smoothstep(-.5*footprint,.5*footprint,depth);
-    float edge = max(0,depth/.058);
+    float edge = max(0,depth/grade);
     float shallows = smoothstep(10,1,d);
 
     // Break the sunset reflection into short wind streaks. The same ripples
@@ -252,18 +353,18 @@ float4 shadeMain(Surface input) : SV_Target {
 
     // A bright advancing lip and a thin, aerated sheet behind it.
     // Detail fades through the mip chain as the camera rises.
+    float activity = input.beach.y;
     float front = bell((edge-.095+.16*surfaceNoise)*11);
     float sheet = exp2(-edge*1.6);
     float ripple = bell((edge-.76+.72*surfaceNoise+.28*input.waves.z)*8);
     float bubbles = .56*lace.b + .35*foamNoise.b + .34*lace.g;
     float sparks = smoothstep(.58,.91,grain*.75+foamNoise.r*.25);
     float plankton = .05 + .61*bubbles*bubbles + 2.85*sparks;
-    float foam = front*(.31+.89*plankton)+sheet*.76*plankton
-               + ripple*(.18+.58*plankton);
-    float crest = smoothstep(.78,1.08,sin(input.beach.y)+.26*surfaceNoise)
-                * (1-smoothstep(.55,2.3,fwidth(input.beach.y)));
+    float foam = (front*(.31+.89*plankton)+sheet*.76*plankton
+               + ripple*(.18+.58*plankton))*(.64+.75*activity);
+    float crest = smoothstep(.59,1.09,input.waves.z+.38*surfaceNoise);
     float laceLight = crest*crest*(.24+.85*bubbles+.71*sparks);
-    foam += laceLight*smoothstep(.12,.59,edge)*exp2(-.34*edge);
+    foam += (laceLight+.74*activity*plankton)*smoothstep(.12,.59,edge)*exp2(-.34*edge);
     float energy = input.waves.x+.39*surfaceNoise+.22*input.waves.z;
     float breaking = smoothstep(.68,1.19,energy);
     float surge = smoothstep(.64,1.13,input.waves.y+.54*surfaceNoise);
@@ -271,10 +372,10 @@ float4 shadeMain(Surface input) : SV_Target {
                * (.26+.96*bubbles+.71*sparks);
     float intensity = (foam + fire*smoothstep(.35,2.4,edge))
                     * (.008+.992*shallows);
-    float halo = (.094*bell(edge*.88) + .061*crest + .042*breaking + .012*surge)
+    float halo = (.094*bell(edge*.88) + .052*crest + .042*breaking + .012*surge + .077*activity)
                * shallows;
     // Clip every emission term, including the halo, at the water/land intersection.
-    float3 light = smoothstep(0,footprint,depth)*(float3(.002,.17,1.08)*(intensity+halo)
+    float3 light = smoothstep(0,max(.008,footprint),depth)*(float3(.002,.17,1.08)*(intensity+halo)
                  + float3(.035,.43,.28)*intensity*intensity);
     float haze = 1-exp2(-.008*max(0,distance-18));
     float3 farSea = horizon(u)*float3(.71,.64,.65);

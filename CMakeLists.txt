@@ -46,3 +46,4 @@ embed_shaders(Noctilume shaders/glow.hlsl ps_5_0 ps aurora nebula nucleusps lens
 add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp src/waves/plants.cpp)
 embed_shaders(Waves shaders/waves.hlsl vs_5_0 sky surface plant)
 embed_shaders(Waves shaders/waves.hlsl ps_5_0 atmosphere shade foliage)
+embed_shaders(Waves shaders/waves.hlsl cs_5_0 surf)

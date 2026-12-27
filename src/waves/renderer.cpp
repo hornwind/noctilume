@@ -3,6 +3,7 @@
 #include <waves_shade.h>
 #include <waves_sky.h>
 #include <waves_surface.h>
+#include <waves_surf.h>
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -11,15 +12,27 @@
 namespace {
 constexpr unsigned columns = 256, rows = 224, side = 512;
 constexpr unsigned length = 8192;
+constexpr int surfWidth = 64, surfRows = 256, cellsPerMeter = 4, ticksPerSecond = 30;
 constexpr double tau = 2 * std::numbers::pi;
+
+struct SeaState {
+    float primary, secondary, ripple, level;
+};
+
+struct Step {
+    SeaState waves;
+    int row, shift, initialize, padding;
+};
 
 struct Parameters {
     float aspect, altitude, pitchSin, pitchCos;
     float eyeX, yawSin, yawCos, daylight;
     float coastZ, tileZ, seedX, seedY;
-    float swell, breaker, chop, tide;
+    float swell, chop, skyGlow, band;
     float drift, wash, wind, curtain;
-    float columnsPerRow, rowCount, skyGlow, band;
+    float columnsPerRow, rowCount, rowOffset, previousOffset;
+    SeaState waves;
+    float blend, padding[3];
 };
 
 uint32_t mixBits(uint32_t x) {
@@ -102,12 +115,26 @@ std::vector<uint32_t> makeNoise() {
     return pixels;
 }
 
-Parameters flight(float aspect, double seconds, uint32_t seed) {
+// A short pre-roll can reach negative times when starting at the origin.
+double route(double seconds, uint32_t seed) {
+    const double z = std::fmod(length*double(unit(seed)) + .83*seconds,double(length));
+    return z < 0 ? z+length : z;
+}
+
+SeaState seaState(double seconds) {
+    auto angle = [=](double period) { return float(tau*std::fmod(seconds/period,1.)); };
+    return {angle(4.9),angle(7.3),angle(2.85),.033f+.006f*std::sin(angle(31.))};
+}
+
+Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::ViewState& state) {
     // Reduce phases before conversion to float. All spatial harmonics meet
     // across the 8192 m origin shift, and texture motion wraps in whole tiles.
     auto cycle = [=](double period) { return std::fmod(seconds/period,1.); };
     auto phase = [&](double period) { return float(tau*cycle(period)); };
-    const double z = std::fmod(length*double(unit(seed)) + .83*seconds,double(length));
+    const double z = route(seconds,seed);
+    auto offset = [=](int row) {
+        return float(std::remainder(z*cellsPerMeter-row,double(length*cellsPerMeter)));
+    };
     const double rise = .5 - .5*std::cos(phase(113.) + .42*std::sin(phase(79.)));
     const float climb = float(rise*rise*(3.-2.*rise));
     const float altitude = 1.65f + 12.f*climb + .09f*std::sin(phase(19.));
@@ -120,9 +147,10 @@ Parameters flight(float aspect, double seconds, uint32_t seed) {
     return {aspect,altitude,std::sin(pitch),std::cos(pitch),
             x,std::sin(yaw),std::cos(yaw),daylight*daylight*(3-2*daylight),
             float(z),float(std::fmod(z,256.)),unit(seed+1),unit(seed+2),
-            phase(14.7),phase(10.3),phase(6.3),phase(31.),
+            phase(14.7),phase(6.3),phase(53.),phase(137.),
             float(cycle(184.)),float(cycle(119.)),float(cycle(720.)),float(cycle(183.)),
-            float(columns),float(rows),phase(53.),phase(137.)};
+            float(columns),float(rows),offset(state.row),offset(state.previousRow),seaState(seconds),
+            float(1.+seconds*ticksPerSecond-double(state.tick)),{}};
 }
 }
 
@@ -131,11 +159,14 @@ Coast::Coast() {
     check(device->CreateVertexShader(waves_surface,sizeof waves_surface,nullptr,&surface),L"Create coast shader");
     check(device->CreatePixelShader(waves_atmosphere,sizeof waves_atmosphere,nullptr,&atmosphere),L"Create atmosphere shader");
     check(device->CreatePixelShader(waves_shade,sizeof waves_shade,nullptr,&shade),L"Create surf shader");
+    check(device->CreateComputeShader(waves_surf,sizeof waves_surf,nullptr,&surf),L"Create shallows shader");
 
     D3D11_BUFFER_DESC cb{};
     cb.ByteWidth = sizeof(Parameters);
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     check(device->CreateBuffer(&cb,nullptr,&constants),L"Create flight parameters");
+    cb.ByteWidth = sizeof(Step);
+    check(device->CreateBuffer(&cb,nullptr,&step),L"Create surf parameters");
 
     // Both axes include their ends. Draw near rows first for early depth rejection.
     static_assert((columns+1)*(rows+1) <= 65536);
@@ -199,9 +230,54 @@ Coast::Coast() {
     context->PSSetShaderResources(0,1,noise.GetAddressOf());
     context->VSSetSamplers(0,1,sampler.GetAddressOf());
     context->PSSetSamplers(0,1,sampler.GetAddressOf());
+    context->CSSetShader(surf.Get(),nullptr,0);
+    context->CSSetConstantBuffers(1,1,step.GetAddressOf());
+    context->CSSetShaderResources(1,1,profile.GetAddressOf());
+    context->CSSetSamplers(0,1,sampler.GetAddressOf());
 }
 
-void Coast::bindGround(Surface& target, Depth& depth) {
+void Coast::advanceSurf(ViewState& state, double seconds, uint32_t seed) {
+    const auto target = int64_t(std::ceil(seconds*ticksPerSecond));
+    bool initialize = !state.current.read;
+    if (initialize) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = surfWidth;
+        desc.Height = surfRows;
+        desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        for (auto* field : {&state.current,&state.next}) {
+            Ptr<ID3D11Texture2D> texture;
+            check(device->CreateTexture2D(&desc,nullptr,&texture),L"Create surf field");
+            check(device->CreateShaderResourceView(texture.Get(),nullptr,&field->read),L"Create surf input");
+            check(device->CreateUnorderedAccessView(texture.Get(),nullptr,&field->write),L"Create surf output");
+        }
+        // Fill the strip from the incoming sea and allow a wave to reach the sand.
+        // Startup work is independent of the requested --time.
+        state.tick = target-6*ticksPerSecond-1;
+    }
+
+    while (state.tick < target) {
+        const double time = double(++state.tick)/ticksPerSecond;
+        state.previousRow = state.row;
+        state.row = int(route(time,seed)*cellsPerMeter);
+        const int shift = initialize ? 0 : (state.row-state.previousRow+int(length)*cellsPerMeter)
+                                         % (int(length)*cellsPerMeter);
+        const Step params{seaState(time),state.row,shift,int(initialize),0};
+        context->UpdateSubresource(step.Get(),0,nullptr,&params,0,0);
+        context->CSSetShaderResources(2,1,state.current.read.GetAddressOf());
+        context->CSSetUnorderedAccessViews(0,1,state.next.write.GetAddressOf(),nullptr);
+        context->Dispatch(surfWidth/8,surfRows/8,1);
+        ID3D11UnorderedAccessView* none = nullptr;
+        context->CSSetUnorderedAccessViews(0,1,&none,nullptr);
+        std::swap(state.current,state.next);
+        initialize = false;
+    }
+    ID3D11ShaderResourceView* empty = nullptr;
+    context->CSSetShaderResources(2,1,&empty);
+}
+
+void Coast::bindGround(Surface& target, ViewState& depth) {
     const UINT w = UINT(target.bounds().Width), h = UINT(target.bounds().Height);
     if (depth.width != w || depth.height != h) {
         D3D11_TEXTURE2D_DESC desc{};
@@ -221,16 +297,21 @@ void Coast::bindGround(Surface& target, Depth& depth) {
     target.bindTarget(context.Get(),depth.view.Get());
 }
 
-void Coast::draw(Surface& target, Depth& depth, float aspect, double seconds, uint32_t seed) {
-    const auto p = flight(aspect,seconds,seed);
+void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds, uint32_t seed) {
+    advanceSurf(state,seconds,seed);
+    const auto p = flight(aspect,seconds,seed,state);
     context->UpdateSubresource(constants.Get(),0,nullptr,&p,0,0);
     context->IASetInputLayout(nullptr);
     context->VSSetShader(sky.Get(),nullptr,0);
     context->PSSetShader(atmosphere.Get(),nullptr,0);
     context->Draw(3,0);
-    bindGround(target,depth);
+    bindGround(target,state);
+    ID3D11ShaderResourceView* fields[] = {state.current.read.Get(),state.next.read.Get()};
+    context->VSSetShaderResources(2,2,fields);
     context->VSSetShader(surface.Get(),nullptr,0);
     context->PSSetShader(shade.Get(),nullptr,0);
     context->DrawIndexed(columns*rows*6,0,0);
+    ID3D11ShaderResourceView* empty[2]{};
+    context->VSSetShaderResources(2,2,empty);
     drawPlants();
 }

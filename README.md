@@ -13,7 +13,9 @@ The built executable embeds its shaders and uses the static C++ runtime. It can 
 Run `build\Waves.exe` for a continuous flight along an uninhabited Pacific
 coral island. The camera descends to the surf and climbs over sandy coves.
 Low grasses, shrubs and occasional palms grow inland of the open beach.
-Blue plankton glows in the shallows as gentle waves wash over the sand.
+Gentle swells slow and turn as the water gets shallower. A small Direct3D 11
+compute shader simulates the last few metres of surf. Moving water carries
+the blue plankton glow until it fades, leaving the exposed sand dark.
 Sunset fades into night and returns over eight minutes, with a distant aurora
 during the dark part of the flight.
 
