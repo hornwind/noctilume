@@ -28,8 +28,9 @@ then the trunks bend under the load of their crowns. Thicker trunks and
 branches flex less. The same wind drives ripples, changes the height of
 short waves and pushes shallow water towards the beach.
 Gentle swells slow and turn as the water gets shallower. A small Direct3D 11
-compute shader simulates the last few metres of surf. Moving water carries
-the blue plankton glow until it fades, leaving the exposed sand dark.
+compute shader simulates the last few metres of surf. A thin sheet of water
+runs up the beach and drains back with each swell. The blue glow of plankton
+follows the waterline, leaving the exposed sand dark.
 Sunset fades into night and returns over eight minutes, with a distant aurora
 during the dark part of the flight.
 

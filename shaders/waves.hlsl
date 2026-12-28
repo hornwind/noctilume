@@ -155,7 +155,7 @@ static const float grade = .058;
 // locally, mainly from the component blowing along its direction of travel.
 float3 amplitudes(float2 velocity, float2 meanWind) {
     float following = dot(lerp(meanWind,velocity,.38),float2(.95,-.31));
-    return float3(.016,.011,.002+.009*smoothstep(1.5,8,following));
+    return float3(.019,.013,.002+.009*smoothstep(1.5,8,following));
 }
 
 float3 wavePhase(float d, float shoreX, float a, float3 clock) {
@@ -175,7 +175,8 @@ static const float dtOverDx = 4./30.;
 float2 faceFlow(float left, float right, float speed, float bedL, float bedR) {
     float sill = max(bedL,bedR);
     float h = max(0,max(left,right)-sill);
-    float velocity = speed*(.994-.078*saturate(1-10*h))
+    // Below 10 cm, damp the thin sheet gradually so it can run up and drain back.
+    float velocity = speed*(.994-.055*saturate(1-10*h))
                    + (9.81*dtOverDx)*(max(left,sill)-max(right,sill));
     velocity = clamp(velocity,-.76,.76)*saturate(500*h);
     // Limit each donor to its available water. Four outgoing faces at

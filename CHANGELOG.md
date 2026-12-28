@@ -12,7 +12,7 @@
 - Ten tropical species add 20 distinct silhouettes, from creeping pennywort to fan palms. The mix of plants varies with local moisture and distance from the shore.
 - Filtered foliage and antialiased trunks soften distant silhouettes. Grass and shrubs blend into the slopes at their roots.
 - Gusts ripple the sea, change the height of short waves and push shallow water toward the beach. As the gusts reach land, grass and leaves flutter while thicker branches and trunks bend less.
-- Offshore swells bend toward the shore and feed a shallow-water simulation. Blue bioluminescence follows the wash up the beach and fades in the retreating water.
+- Offshore swells bend toward the shore and feed a shallow-water simulation. Slightly stronger swells and less drag in the shallows let the water run farther up the beach and recede more freely. Blue bioluminescence follows the waterline.
 - The camera rises gently ahead of steep headlands to prevent black wedges at the bottom of the view.
 - The distant terrain grid stays anchored to the island to reduce the apparent rippling of the shoreline as the camera climbs.
 - Smoother shading reduces the grid pattern in the glowing surf from above. Antialiasing softens jagged edges along the waterline.
