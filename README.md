@@ -10,7 +10,8 @@ The built executable embeds its shaders and uses the static C++ runtime. It can 
 
 ## Waves
 
-Run `build\Waves.exe` for a continuous flight along an uninhabited Pacific
+Run the [Waves executable](https://github.com/hornwind/noctilume/releases/latest)
+or your local `build\Waves.exe` for a continuous flight along an uninhabited Pacific
 coral island. The camera descends to the surf, lifts gently over headlands
 and climbs over sandy coves. The foreground grid follows the camera to
 resolve the surf. Beyond 64 metres, the grid follows the island so the
@@ -274,9 +275,9 @@ After configuring, build just that executable with `cmake --build build --target
 ## Releases
 
 Add a nonempty `## [X.Y.Z] - YYYY-MM-DD` section to [CHANGELOG.md](CHANGELOG.md)
-and push the release commit to `main`. Tag that commit `vX.Y.Z` and push the tag.
+and merge the release PR on GitHub. Create the tag `vX.Y.Z` on the merge commit.
 GitHub Actions checks that the commit belongs to `main`, builds on a hosted
-Windows runner and publishes the executable and `SHA256SUMS.txt` immediately.
+Windows runner and publishes both executables with their hashes in `SHA256SUMS.txt`.
 The matching changelog section becomes the release description.
 
 ## Source guide
