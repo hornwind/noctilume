@@ -40,14 +40,20 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
           cmake --build build
 
-      - name: Publish executable and SHA-256 checksum
+      - name: Publish both executables and SHA-256 checksums
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $exe = "Noctilume-$tag-win-x64.exe"
-          Copy-Item build/Noctilume.exe $exe
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content SHA256SUMS.txt "$hash  $exe" -Encoding ascii
-          gh release create $tag $exe SHA256SUMS.txt --verify-tag --title "Noctilume $tag" --notes-file release-notes.md
+          $executables = foreach ($app in 'Noctilume', 'Waves') {
+            $exe = "$app-$tag-win-x64.exe"
+            Copy-Item "build/$app.exe" $exe
+            $exe
+          }
+          $checksums = foreach ($exe in $executables) {
+            $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $exe"
+          }
+          Set-Content SHA256SUMS.txt $checksums -Encoding ascii
+          gh release create $tag @executables SHA256SUMS.txt --verify-tag --title "Noctilume $tag" --notes-file release-notes.md

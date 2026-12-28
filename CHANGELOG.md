@@ -2,10 +2,25 @@
 
 ## [Unreleased]
 
-### Shared runtime
+## [0.6.0] - 2026-12-28
 
-- Noctilume now uses a static library for window management, display selection, frame pacing and D3D11 presentation. The executable remains self-contained.
-- New CMake helpers let other animations build as separate executables with their own physics, controls and embedded shaders. The README includes a setup example.
+### Waves
+
+**Waves** is a new standalone animation for Windows x64. Run `Waves-v0.6.0-win-x64.exe` to fly along the coast of a procedurally generated Pacific coral island. The original Noctilume animation is available as a separate download.
+
+- The camera skims the surf, climbs over sandy coves and rises ahead of steep headlands. Sunset fades into a starry night with a distant aurora and returns over eight minutes.
+- Offshore swells turn toward the beach, wash up the sand and recede. Blue bioluminescence follows the waterline. The same gusts that ripple the sea stir the grasses, leaves and palm crowns.
+- Low sand drifts give way to smooth wet sand near the surf. Look for pebbles and four kinds of shells, from ribbed scallops to glossy cowries.
+- Buried artifacts send up amber sparks that light the sand and leave short trails of golden stars. Larger finds cast wider showers. The camera occasionally dips closer to reveal a low mound or the end of a weathered grip.
+- Dune grasses and shrubs give way to tropical forest. Each seed arranges ten plant species across groves and clearings, from creeping pennywort to fan palms.
+- Each island has 4–12 wandering wisps. They chase one another between trees, split into groups and sometimes venture onto the beach. At night, blue and occasional violet glows filter through the leaves and spill onto the sand.
+
+Use `--seed=N` to revisit a coast and `--time=N` to start partway through the flight. Try `--windowed --seed=106 --time=224` for a low pass over buried armour at night.
+
+### Shared runtime and downloads
+
+- Noctilume and Waves share window management, display selection, frame pacing and Direct3D 11 presentation. Each executable includes its own simulation and shaders and runs independently.
+- Both executables are listed in `SHA256SUMS.txt`.
 
 ## [0.5.0] - 2026-12-26
 

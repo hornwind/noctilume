@@ -8,6 +8,71 @@ On a [supported system](#requirements), run `Noctilume.exe` for borderless fulls
 
 The built executable embeds its shaders and uses the static C++ runtime. It can run independently on a compatible machine.
 
+## Waves
+
+Run the [Waves executable](https://github.com/hornwind/noctilume/releases/latest)
+or your local `build\Waves.exe` for a continuous flight along an uninhabited Pacific
+coral island. The camera descends to the surf, lifts gently over headlands
+and climbs over sandy coves. The foreground grid follows the camera to
+resolve the surf. Beyond 64 metres, the grid follows the island so the
+distant beach keeps its shape as the camera rises.
+Patchy sand drifts rise a few centimetres above the dry beach. The wet
+sand near the surf is smoother. Pebbles and four kinds of shells dot the
+beach. Look for ribbed scallops, spiral moon snails, pointed augers and
+smooth cowries with a narrow, toothed opening.
+Dune grass, pineapple rosettes, pennywort and ferns fringe the open sand.
+Inland, elephant ears, monstera and deeply lobed philodendrons grow beneath
+banana plants, fan palms, fishtail palms and broadleaf trees. Each seed
+determines the clearings, the mix of plants and where each species clusters.
+Gusts travel from the sea across the beach. Grass and leaves flutter first,
+then the trunks bend under the load of their crowns. Thicker trunks and
+branches flex less. The same wind drives ripples, changes the height of
+short waves and pushes shallow water towards the beach.
+Gentle swells slow and turn as the water gets shallower. A small Direct3D 11
+compute shader simulates the last few metres of surf. A thin sheet of water
+runs up the beach and drains back with each swell. The blue glow of plankton
+follows the waterline, leaving the exposed sand dark.
+Sunset fades into night and returns over eight minutes, with a distant aurora
+during the dark part of the flight.
+
+Clusters of amber sparks mark buried artifacts along the beach, from the
+wet sand by the surf to the first dune grasses. Occasionally the camera
+descends and turns gently towards a cluster on the open sand.
+The smallest clusters mark rings and amulets. Daggers, large weapons and armour cast
+progressively wider, denser showers. The sparks drift a little inland as
+they rise, leaving trails of tiny four-pointed stars that fade in less than
+a second. The sparks cast warm light on the grains and fade within about
+60 cm of the ground.
+Most sites have undisturbed sand. A few have a low mound or the end of a
+weathered grip peeking through.
+
+Each seed gives the forest 4–12 wandering wisps. Each follows its own long,
+low path along the coast, weaving between trunks roughly 0.75–2.25 metres
+above the ground. As they cross ridges and sand drifts, the wisps and their
+light rise together to clear the terrain. When one darts away, a neighbour
+can give chase a moment later, tracing the bends in its path at a changing
+pace before peeling away.
+Some chases last nearly half a minute along the shore. The wisps may drift
+apart, join the same group or split up to follow different groups. Rarely,
+they slip deep into the forest and their glow fades behind the leaves.
+Occasionally a wisp leaves its companions to join another group farther down the coast.
+A few venture out over the beach. Most glow blue, with a
+rare pink core inside a violet halo. At night their light picks out fronds,
+filters through leaves and falls on the sand. The moving camera and dense
+canopy can hide some or all of them at any given moment.
+
+```bat
+build\Waves.exe --windowed --seed=42
+build\Waves.exe --windowed --seed=42 --time=230
+build\Waves.exe --windowed --seed=106 --time=224
+```
+
+`--time=N` starts the flight N seconds in. Use the same `--seed=N` to revisit
+a stretch of coast. The last example flies low past buried armour at night.
+Escape exits, and in fullscreen 1–9 select a display and
+0 restores all displays. Waves also accepts `--help` and `--black`. The effect
+controls and command-line options below apply to Noctilume.
+
 ## Keyboard controls
 
 All four effects and black holes start enabled. Tap an effect key to toggle it on release. Hold it while pressing arrows to adjust that effect without toggling it.
@@ -171,23 +236,25 @@ cmake --build build
 build\Noctilume.exe
 ```
 
-CMake compiles the HLSL shaders with FXC and embeds them in `build\Noctilume.exe`.
+CMake compiles the HLSL shaders with FXC and embeds each set in its own
+standalone executable, `build\Noctilume.exe` or `build\Waves.exe`.
 
 ### Adding another animation
 
 The static `ambient_runtime` library owns the Win32 event loop, display selection,
 frame pacing and D3D11 presentation. Each executable supplies its own simulation,
-controls, renderer and shaders. For example, a future application could register
-its sources in `CMakeLists.txt` as follows.
+controls, renderer and shaders. Waves registers its sources in `CMakeLists.txt`
+as follows.
 
 ```cmake
-add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp)
-embed_shaders(Waves shaders/waves.hlsl vs_5_0 surface)
-embed_shaders(Waves shaders/waves.hlsl ps_5_0 shade)
+add_ambient_app(Waves src/waves/main.cpp src/waves/renderer.cpp src/waves/plants.cpp src/waves/wisps.cpp)
+embed_shaders(Waves shaders/waves.hlsl vs_5_0 sky surface plant)
+embed_shaders(Waves shaders/waves.hlsl ps_5_0 atmosphere shade foliage)
 ```
 
-The two FXC entry points are `surfaceMain` and `shadeMain`. The renderer includes
-`<waves_surface.h>` and `<waves_shade.h>` from the target's private shader directory.
+The FXC entry points for the water and terrain are `surfaceMain` and `shadeMain`.
+The renderer includes `<waves_surface.h>` and `<waves_shade.h>` alongside the sky
+and vegetation shaders from the target's private shader directory.
 After configuring, build just that executable with `cmake --build build --target Waves`.
 
 1. Implement [runtime::Application](src/runtime/application.h) and call
@@ -208,9 +275,9 @@ After configuring, build just that executable with `cmake --build build --target
 ## Releases
 
 Add a nonempty `## [X.Y.Z] - YYYY-MM-DD` section to [CHANGELOG.md](CHANGELOG.md)
-and push the release commit to `main`. Tag that commit `vX.Y.Z` and push the tag.
+and merge the release PR on GitHub. Create the tag `vX.Y.Z` on the merge commit.
 GitHub Actions checks that the commit belongs to `main`, builds on a hosted
-Windows runner and publishes the executable and `SHA256SUMS.txt` immediately.
+Windows runner and publishes both executables with their hashes in `SHA256SUMS.txt`.
 The matching changelog section becomes the release description.
 
 ## Source guide
@@ -227,6 +294,8 @@ The matching changelog section becomes the release description.
 | `src/simulation/scene.h` | Scene state and fixed frame buffers |
 | `src/renderer/` | Noctilume shaders, batches and drawing |
 | `shaders/glow.hlsl` | Light, aurora and nebula shading |
+| `src/waves/` | Waves application, flight path, procedural textures, terrain grid, plant geometry and wisp motion |
+| `shaders/waves.hlsl` | Sky, coast, water displacement, bioluminescence and local wisp lighting |
 
 The CPU samples the scene into fixed arrays. D3D11 draws curves and instanced glows with maximum and screen blending. The render loop targets 30 FPS, waits for frame deadlines and DXGI back pressure, and caps each render surface at 1920 × 1080. Rendering pauses when the window is minimized, the session is locked or the display turns off.
 
