@@ -883,12 +883,19 @@ float4 sparkColor(Plant input) {
     float2 q = float2(dot(p,axis),dot(p,float2(-axis.y,axis.x)));
     float2 d = q*q;
     // Broaden subpixel cores and attenuate them by the area ratio.
-    float width2 = .021 + .54*input.glow.x*input.glow.x;
+    float pixel2 = input.glow.x*input.glow.x;
+    float width2 = .021 + .54*pixel2;
     float core = exp2(-r2/width2)*(.021/width2);
-    float rays = exp2(-min(d.x,d.y)/(.31*width2)-5.8*r2)*input.color.z;
+    // Narrow the four golden points towards their tips, keeping a pixel
+    // footprint so the smallest stars fade smoothly in the distance.
+    float line2 = .006/(1+12*r2);
+    float filtered = line2+.42*pixel2;
+    float rays = exp2(-min(d.x,d.y)/filtered-3*r2)*saturate(1-r2)
+               * sqrt(line2/filtered)*input.color.z;
     float halo = exp2(-7*r2)*saturate(1-r2);
-    float3 light = float3(1,.34,.035)*(.091*halo+.35*rays)
-                 + float3(1,.76,.29)*(.64*core);
+    float3 light = float3(1,.34,.035)*(.104*halo)
+                 + float3(1,.78,.34)*(.72*core)
+                 + float3(1,.87,.56)*(.46*rays);
     return float4(light*(input.color.w*input.glow.y*input.glow.y),0);
 }
 

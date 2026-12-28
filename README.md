@@ -34,11 +34,14 @@ follows the waterline, leaving the exposed sand dark.
 Sunset fades into night and returns over eight minutes, with a distant aurora
 during the dark part of the flight.
 
-Rarely, a cluster of amber sparks rises from a buried artifact. These sites
-span the beach from the wet sand by the surf to the first dune grasses.
+Clusters of amber sparks mark buried artifacts along the beach, from the
+wet sand by the surf to the first dune grasses. Occasionally the camera
+descends and turns gently towards a cluster on the open sand.
 The smallest clusters mark rings and amulets. Daggers, large weapons and armour cast
-progressively wider, denser showers. The sparks drift a little inland, glint
-and fade within about 60 cm of the ground, casting warm light on the grains.
+progressively wider, denser showers. The sparks drift a little inland as
+they rise, leaving trails of tiny four-pointed stars that fade in less than
+a second. The sparks cast warm light on the grains and fade within about
+60 cm of the ground.
 Most sites have undisturbed sand. A few have a low mound or the end of a
 weathered grip peeking through.
 
@@ -60,11 +63,11 @@ canopy can hide some or all of them at any given moment.
 ```bat
 build\Waves.exe --windowed --seed=42
 build\Waves.exe --windowed --seed=42 --time=230
-build\Waves.exe --windowed --seed=542 --time=213
+build\Waves.exe --windowed --seed=106 --time=224
 ```
 
 `--time=N` starts the flight N seconds in. Use the same `--seed=N` to revisit
-a stretch of coast. The last example approaches a buried weapon at night.
+a stretch of coast. The last example flies low past buried armour at night.
 Escape exits, and in fullscreen 1–9 select a display and
 0 restores all displays. Waves also accepts `--help` and `--black`. The effect
 controls and command-line options below apply to Noctilume.

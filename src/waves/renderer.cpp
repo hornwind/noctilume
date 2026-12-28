@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -293,23 +294,42 @@ Weather weatherAt(double seconds, uint32_t seed) {
     return {air,float(std::remainder(.12*x,256.)),float(std::remainder(.12*z,256.))};
 }
 
-Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::ViewState& state) {
+struct ArtifactSite {
+    uint32_t key;
+    float x, z;
+    bool flyby;
+};
+
+Parameters flight(float aspect, double seconds, uint32_t seed, const Coast::ViewState& state,
+                  double z, const std::optional<ArtifactSite>& site) {
     // Reduce phases before conversion to float. All spatial harmonics meet
     // across the 8192 m origin shift, and texture motion wraps in whole tiles.
     auto cycle = [=](double period) { return std::fmod(seconds/period,1.); };
     auto phase = [&](double period) { return float(tau*cycle(period)); };
-    const double z = flightRoute(seconds,seed);
     auto offset = [=](int row) {
         return float(std::remainder(z*cellsPerMeter-row,double(length*cellsPerMeter)));
     };
     const double rise = .5 - .5*std::cos(phase(113.) + .42*std::sin(phase(79.)));
     const float climb = float(rise*rise*(3.-2.*rise));
-    const float cruise = 1.65f + 12.f*climb + .09f*std::sin(phase(19.));
-    const float pitch = .285f + .115f*climb;
+    float cruise = 1.65f + 12.f*climb + .09f*std::sin(phase(19.));
+    float pitch = .285f + .115f*climb;
     const float heading = std::atan((centerline(z+21)-centerline(z-9))/30);
-    const float yaw = -.37f + .69f*heading;
-    const float x = .5f*centerline(z) + .25f*(centerline(z-4)+centerline(z+4))
-                  + .98f + .31f*cruise;
+    float yaw = -.37f + .69f*heading;
+    const float shore = .5f*centerline(z) + .25f*(centerline(z-4)+centerline(z+4));
+    float x = shore + .98f + .31f*cruise;
+    if (site && site->flyby) {
+        // Ease onto a parallel track just inland of the lights. Release the
+        // gaze before passing them so the camera never turns to look back.
+        const float d = site->z;
+        const float pass = smoothStep(-14,2,d)*smoothStep(30,4,d);
+        const float setback = std::clamp(site->x-centerline(z+d)+.65f,1.5f,6.6f);
+        x = std::lerp(x,shore+setback,pass);
+        cruise = std::lerp(cruise,1.52f,pass);
+        const float look = pass*smoothStep(-7,4,d);
+        const float bearing = std::atan((site->x-x)/smoothMax(3.f,d,3.f));
+        yaw = std::lerp(yaw,std::clamp(bearing,-.65f,.55f),look);
+        pitch = std::lerp(pitch,.43f,look);
+    }
     const float gridStart = .28f*cruise;
     const float altitude = clearTerrain(cruise,x,z,aspect,pitch,gridStart);
     const float daylight = std::clamp(.46f + .64f*std::cos(phase(480.)),0.f,1.f);
@@ -443,16 +463,16 @@ float meshBound(const Parameters& p, const WispField::Light& w) {
     return triangleBound(right,(forward-z[0])/(z[1]-z[0]),columns,position,height);
 }
 
-// Jitter within the middle half of each 128 m stretch. Adjacent sites are
-// at least 64 m apart, so at most one can occupy the 56 m viewing interval.
-void findArtifact(Parameters& p, ArtifactSparks& field, uint32_t seed, double seconds) {
-    constexpr int span = 128;
-    const int first = int(p.coastZ)/span;
+// A 20 m jitter band leaves at least 44 m between sites, including at the
+// island seam. Only one site can be in the camera's (-14, 30) m interval.
+std::optional<ArtifactSite> findArtifact(float coastZ, uint32_t seed) {
+    constexpr int span = 64;
+    const int first = int(coastZ)/span;
     for (int i = first; i <= first+1; ++i) {
         const uint32_t key = mixBits(seed ^ (0xa5bc721du+unsigned(i)%(length/span)));
-        const float along = i*span + 32.f + 64.f*unit(key);
-        const float z = along-p.coastZ;
-        if (z <= -8 || z >= 48 || unit(key+1) < .20f) continue;
+        const float along = i*span + 22.f + 20.f*unit(key);
+        const float z = along-coastZ;
+        if (z <= -14 || z >= 30 || unit(key+1) < .10f) continue;
         const Shore shore = sampleShore(along);
         const float cape = capeAt(shore);
         if (cape > .24f) continue;
@@ -460,49 +480,85 @@ void findArtifact(Parameters& p, ArtifactSparks& field, uint32_t seed, double se
         // small margin for the warped strand, but let waves wash over it.
         const float waterline = .8f+shoreWarp(shore);
         const float grass = plantingDistance(shore,Coast::grassSetback);
-        const float x = shore.position-3.2f*cape + std::lerp(waterline,grass,unit(key+2));
-        const float fade = smoothStep(-8,-2,z)*(1-smoothStep(25,48,z));
-
-        // Accessory, dagger, sword or hammer, armour. No item mesh is needed.
-        struct Size { float spread, rise; int count; };
-        constexpr Size sizes[] = {{.17f,.29f,4}, {.24f,.39f,9}, {.32f,.51f,17},
-                                  {.40f,.60f,ArtifactSparks::limit}};
-        const unsigned kind = mixBits(key+3)&3;
-        const auto size = sizes[kind];
-        const float angle = flora::turn*unit(key+4);
-        const float trace = unit(key+5);
-        const bool grip = kind == 2 && trace < .22f;
-        auto& site = p.artifact;
-        site = {x,z,.24f+size.spread,0,std::cos(angle),std::sin(angle),
-                !grip && trace > .86f ? fade : 0.f,grip ? fade : 0.f};
-
-        // Derive each birth directly from time. Reseed only while invisible,
-        // so a seek or a missed frame never needs particle history.
-        float energy = 0;
-        for (int j = 0; j < size.count; ++j) {
-            const uint32_t id = mixBits(key+47u+unsigned(j));
-            const double clock = seconds/(2.4+1.9*unit(id))+unit(id+1);
-            const double birth = std::floor(clock);
-            const float t = float(clock-birth);
-            flora::Random r{mixBits(id+uint32_t(uint64_t(birth)))};
-            const float a = flora::turn*r.next();
-            const float radius = size.spread*std::sqrt(r.next());
-            const float lift = t*(1.32f-.32f*t);
-            const float drift = .025f*t*t;
-            const float sx = x+radius*std::cos(a)+drift*p.air.x+.034f*t*std::sin(a+5*t);
-            const float dz = radius*std::sin(a)+drift*p.air.z+.030f*t*std::cos(a+4*t);
-            const float height = size.rise*r.range(.58f,1.f)*lift;
-            const float pulse = std::sin(3.141593f*t);
-            const float gleam = pulse*pulse*r.range(.55f,1.f);
-            const float rays = r.next() < .38f ? gleam*gleam : 0.f;
-            const float power = smoothStep(0,.19f,t)*(1-smoothStep(.43f,1,t))*(.36f+gleam);
-            energy += power*(1-.74f*lift);
-            field.sparks[field.count++] = {sx,height,z+dz,r.range(.045f,.084f),
-                                           fade*power,rays,a+.55f*t};
-        }
-        site.light = fade*(.036f+.15f*energy/size.count);
-        return;
+        const float inland = std::lerp(waterline,grass,unit(key+2));
+        const bool flyby = inland < 6.f && unit(key+6) < .5f;
+        return ArtifactSite{key,shore.position-3.2f*cape+inland,z,flyby};
     }
+    return std::nullopt;
+}
+
+void animateArtifact(Parameters& p, ArtifactSparks& field, const ArtifactSite& site,
+                     double seconds, uint32_t seed) {
+    const auto [key,x,z,flyby] = site;
+    const float fade = smoothStep(-8,-2,z)*smoothStep(30,17,z);
+    if (fade <= 0) return;
+
+    // Accessory, dagger, sword or hammer, armour. No item mesh is needed.
+    struct Size { float spread, rise; int count; };
+    constexpr Size sizes[] = {{.17f,.29f,4}, {.24f,.39f,9}, {.32f,.51f,17},
+                              {.40f,.60f,ArtifactSparks::sources}};
+    const unsigned kind = mixBits(key+3)&3;
+    const auto size = sizes[kind];
+    const float angle = flora::turn*unit(key+4);
+    const float trace = unit(key+5);
+    const bool grip = kind == 2 && trace < .22f;
+    p.artifact = {x,z,.24f+size.spread,0,std::cos(angle),std::sin(angle),
+                  !grip && trace > .86f ? fade : 0.f,grip ? fade : 0.f};
+
+    // Each spark keeps the breeze at birth. Sample that same path at fixed
+    // emission times so the glints stay behind, even after a seek.
+    float energy = 0;
+    for (int j = 0; j < size.count; ++j) {
+        const uint32_t id = mixBits(key+47u+unsigned(j));
+        const double duration = 2.4+1.9*unit(id);
+        const double clock = seconds/duration+unit(id+1);
+        const double birth = std::floor(clock);
+        const float t = float(clock-birth);
+        const float age = float(duration*(clock-birth));
+        const Wind wind = weatherAt((birth-unit(id+1))*duration,seed).air;
+        const uint32_t cycle = mixBits(id+uint32_t(uint64_t(birth)));
+        flora::Random r{cycle};
+        const float a = flora::turn*r.next();
+        const float radius = size.spread*std::sqrt(r.next());
+        const float baseX = x+radius*std::cos(a), baseZ = z+radius*std::sin(a);
+        const float rise = size.rise*r.range(.58f,1.f);
+        auto position = [&](float u) {
+            const float drift = .025f*u*u;
+            return ArtifactSparks::Spark{
+                baseX+drift*wind.x+.034f*u*std::sin(a+5*u),
+                rise*u*(1.32f-.32f*u),
+                baseZ+drift*wind.z+.030f*u*std::cos(a+4*u)};
+        };
+        const float pulse = std::sin(3.141593f*t);
+        const float gleam = pulse*pulse*r.range(.55f,1.f);
+        auto head = position(t);
+        head.rays = r.next() < .38f ? gleam*gleam : 0.f;
+        head.radius = r.range(.045f,.084f);
+        head.angle = a+.55f*t;
+        const float power = smoothStep(0,.19f,t)*(1-smoothStep(.43f,1,t))*(.36f+gleam);
+        head.power = fade*power;
+        field.sparks[field.count++] = head;
+        energy += power*(1-.74f*head.lift/rise);
+
+        constexpr float interval = .16f;
+        constexpr float lifetime = interval*ArtifactSparks::trailStars;
+        const int last = int(age/interval);
+        for (int k = last; k > 0 && k > last-ArtifactSparks::trailStars; --k) {
+            const float emitted = k*interval;
+            const float elapsed = age-emitted;
+            const float twinkle = smoothStep(0,.08f,elapsed)*smoothStep(lifetime,.08f,elapsed);
+            flora::Random star{mixBits(cycle+unsigned(k))};
+            auto tail = position(float(emitted/duration));
+            tail.x += star.range(-.012f,.012f);
+            tail.z += star.range(-.012f,.012f);
+            tail.radius = star.range(.023f,.041f);
+            tail.angle = star.range(-.42f,.42f);
+            tail.rays = 1.f;
+            tail.power = head.power*twinkle*star.range(.36f,.72f);
+            field.sparks[field.count++] = tail;
+        }
+    }
+    p.artifact.light = fade*(.041f+.17f*energy/size.count);
 }
 }
 
@@ -682,9 +738,11 @@ void Coast::bindGround(Surface& target, ViewState& depth) {
 
 void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds, uint32_t seed) {
     advanceSurf(state,seconds,seed);
-    auto p = flight(aspect,seconds,seed,state);
+    const double z = flightRoute(seconds,seed);
+    const auto site = findArtifact(float(z),seed);
+    auto p = flight(aspect,seconds,seed,state,z,site);
     ArtifactSparks sparks;
-    findArtifact(p,sparks,seed,seconds);
+    if (site) animateArtifact(p,sparks,*site,seconds,seed);
     const int lights = state.wisps.advance(p.wisps,*state.vegetation,seconds,seed,p.coastZ,p.daylight);
     for (int i = 0; i < lights; ++i) {
         auto& w = p.wisps.lights[i];

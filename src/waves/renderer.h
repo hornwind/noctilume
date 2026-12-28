@@ -7,7 +7,8 @@
 double flightRoute(double seconds, uint32_t seed);
 
 struct ArtifactSparks {
-    static constexpr int limit = 30;
+    static constexpr int sources = 30, trailStars = 4;
+    static constexpr int limit = sources*(1+trailStars);
     struct Spark {
         float x, lift, z, radius;
         float power, rays, angle;
