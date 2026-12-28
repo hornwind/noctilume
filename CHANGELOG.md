@@ -14,9 +14,11 @@
 - Gusts ripple the sea, change the height of short waves and push shallow water toward the beach. As the gusts reach land, grass and leaves flutter while thicker branches and trunks bend less.
 - Offshore swells bend toward the shore and feed a shallow-water simulation. Blue bioluminescence follows the wash up the beach and fades in the retreating water.
 - The camera rises gently ahead of steep headlands to prevent black wedges at the bottom of the view.
+- The distant terrain grid stays anchored to the island to reduce the apparent rippling of the shoreline as the camera climbs.
 - Smoother shading reduces the grid pattern in the glowing surf from above. Antialiasing softens jagged edges along the waterline.
 - Over eight minutes, sunset fades into a starry night with a distant aurora and returns.
 - Each seed brings 4–12 wisps to the forest. Most glow blue, with an occasional pink core in a violet halo. At night their light filters through leaves and spills onto trunks and sand.
+- Wisps and their light now rise together to clear uneven ground, including ridges and sand drifts between flight updates.
 - Wisps weave low between trees, drift between groups and sometimes skim the beach. In a chase, the pursuer follows the leader’s turns a moment later, changing pace along the shore. They may part quietly, join the same or different groups, or disappear deep into the forest.
 - Use `--seed=N` to revisit the same coast and `--time=N` to start a chosen number of seconds into the flight.
 

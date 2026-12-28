@@ -11,7 +11,12 @@
 #include <vector>
 
 namespace {
-constexpr unsigned columns = 256, rows = 224, side = 512;
+constexpr unsigned columns = 224, rows = 160, side = 512;
+// The far grid shares its first row with the projected grid. See coastRow
+// in waves.hlsl for the four bands of 2, 4, 8 and 16 metre intervals.
+constexpr unsigned farColumns = columns/2, farRows = 88+40+40+64;
+constexpr unsigned farStart = (columns+1)*rows;
+constexpr unsigned gridIndices = 6*(columns*rows+farColumns*farRows);
 constexpr unsigned length = 8192;
 constexpr int surfWidth = 64, surfRows = 256, cellsPerMeter = 4, ticksPerSecond = 30;
 constexpr double tau = 2 * std::numbers::pi;
@@ -134,6 +139,11 @@ float hillTop(const Shore& a, const Shore& b, float x) {
     return islandHeight(p,cape,inland)+.05f;
 }
 
+float smoothMax(float a, float b, float width) {
+    const float overlap = std::max(0.f,width-std::abs(a-b));
+    return std::max(a,b)+overlap*overlap/(4*width);
+}
+
 float clearTerrain(float altitude, float x, double z, float aspect, float pitch, float gridStart) {
     // Cover both lower corners at the near clip plane and first mesh row,
     // regardless of heading. Keep that row fixed while lifting the eye.
@@ -144,10 +154,6 @@ float clearTerrain(float altitude, float x, double z, float aspect, float pitch,
     const float clearance = std::max(1.f,depth*(sinPitch+lens*cosPitch)+.1f);
     if (altitude > highestLand+clearance+.5f) return altitude;
     const float radius = depth*std::sqrt(1+aspect*aspect*lens*lens)+.1f;
-    auto smoothMax = [](float a, float b, float width) {
-        const float overlap = std::max(0.f,width-std::abs(a-b));
-        return std::max(a,b)+overlap*overlap/(4*width);
-    };
     // Ease up before a headland and back down after it. Use distance along
     // the route so pauses, time offsets and the island seam need no history.
     const int first = int(std::floor(z-radius-9));
@@ -327,6 +333,116 @@ Shore sampleShore(float along) {
             std::lerp(a.bluff,b.bluff,t),std::lerp(a.shelf,b.shelf,t)};
 }
 
+// Bound the rendered surface without reading back noise or surf textures.
+// The shallow solver caps the water at 15 cm and the open sea stays below it.
+float surfaceBound(float along, float x) {
+    const Shore p = sampleShore(along);
+    const float cape = capeAt(p);
+    const float inland = x-p.position+3.2f*cape;
+    const float warp = shoreWarp(p)*smoothStep(6,2,inland);
+    // Bound the two sides of the sand mask separately. This includes raised
+    // burial mounds and tapers back to the unmodified forest floor.
+    const float dry = smoothStep(2.7f,3.8f,inland+warp)*smoothStep(7.2f,5.8f,inland-warp);
+    return std::max(.15f,islandHeight(p,cape,inland+warp)+.05f*dry);
+}
+
+// Intersect a line through the light with the two edges and the diagonal
+// of its mesh cell. Interpolating vertex bounds also bounds the triangle,
+// even where a valley lies below the straight edge between two high points.
+template<class Position, class Height>
+float triangleBound(float u, float t, unsigned count, Position position, Height height) {
+    auto edge = [&](unsigned i) { return std::lerp(position(i,0),position(i,1),t); };
+    if (u < edge(0) || u > edge(count)) return 0;
+    unsigned lo = 0, hi = count;
+    while (hi-lo > 1) {
+        const unsigned mid = (lo+hi)/2;
+        if (edge(mid) < u) lo = mid;
+        else hi = mid;
+    }
+    const float a = position(lo,0), d = position(hi,1);
+    const float diagonal = std::lerp(a,d,t);
+    const float ha = height(a,0), hd = height(d,1);
+    const float centre = std::lerp(ha,hd,t);
+    if (u < diagonal) {
+        const float c = position(lo,1);
+        const float left = std::lerp(a,c,t);
+        const float f = std::clamp((u-left)/std::max(.00001f,diagonal-left),0.f,1.f);
+        return std::lerp(std::lerp(ha,height(c,1),t),centre,f);
+    }
+    const float b = position(hi,0);
+    const float right = std::lerp(b,d,t);
+    const float f = std::clamp((u-diagonal)/std::max(.00001f,right-diagonal),0.f,1.f);
+    return std::lerp(centre,std::lerp(height(b,0),hd,t),f);
+}
+
+// Mirror surfaceMain's grid only at the light, after temporal interpolation.
+// The far grid has fixed world x columns, the near grid fixed view z rows.
+float meshBound(const Parameters& p, const WispField::Light& w) {
+    constexpr float join = 64.f;
+    const float forward = (w.x-p.eyeX)*p.yawSin+w.z*p.yawCos;
+    auto span = [&](float z) { return 1.14f*.54f*p.aspect*(z*p.pitchCos+p.altitude*p.pitchSin+.35f); };
+    if (forward >= join) {
+        if (w.x < -40) return .15f; // The seaward extension is entirely ocean.
+        const float x = std::min(70.f,1.25f*std::floor(w.x/1.25f));
+        const float shift = std::fmod(p.coastZ,16.f);
+        auto position = [&](unsigned row, int i) {
+            const float dx = x+1.25f*i-p.eyeX;
+            const float front = (join-dx*p.yawSin)/p.yawCos;
+            // Only the first two bands can contribute to the wisp field.
+            if (row >= 88) return std::max(front,160.f+4*(row-88)-shift);
+            float z = 2.f*row-16-shift;
+            if (row&1) z -= 2*smoothStep(120,144,z);
+            return std::max(front,z);
+        };
+        // On wide displays a flier deep in the forest can reach the inland
+        // extension. Its rows run across the view at constant forward depth.
+        if (w.x >= 70) {
+            auto depth = [&](unsigned j) { return (x-p.eyeX)*p.yawSin+position(j,0)*p.yawCos; };
+            unsigned lo = 0, hi = 128;
+            while (hi-lo > 1) {
+                const unsigned mid = (lo+hi)/2;
+                if (depth(mid) <= forward) lo = mid;
+                else hi = mid;
+            }
+            const float z[] = {depth(lo),depth(hi)};
+            if (forward > z[1] || z[1] <= z[0]) return 0;
+            constexpr unsigned wings = farColumns/2-44;
+            auto across = [&](unsigned j, int i) {
+                const float end = p.eyeX+span(z[i])*p.yawCos+z[i]*p.yawSin;
+                return x+std::max(0.f,end-x)*j/wings;
+            };
+            auto ground = [&](float u, int i) {
+                return surfaceBound(p.coastZ+(z[i]-(u-p.eyeX)*p.yawSin)/p.yawCos,u);
+            };
+            return triangleBound(w.x,(forward-z[0])/(z[1]-z[0]),wings,across,ground);
+        }
+        auto height = [&](float z, int i) { return surfaceBound(p.coastZ+z,x+1.25f*i); };
+        return triangleBound(w.z,(w.x-x)/1.25f,128,position,height);
+    }
+    if (forward < p.gridStart) return 0;
+    const float range = std::log2(join/p.gridStart);
+    const unsigned row = std::min(rows-1,unsigned(rows*std::log2(forward/p.gridStart)/range));
+    const float endSpan = span(join);
+    const float z[] = {p.gridStart*std::exp2(row*range/rows),
+                       row+1 == rows ? join : p.gridStart*std::exp2((row+1)*range/rows)};
+    auto position = [&](unsigned col, int i) {
+        // Two near cells meet each far cell at the shared row.
+        if (i && row+1 == rows) col &= ~1u;
+        const float column = .5f*col-.25f*columns;
+        const float dx = 15+1.25f*std::clamp(column,-44.f,44.f)-p.eyeX;
+        float joinX = (dx-join*p.yawSin)/p.yawCos;
+        const float wing = std::max(0.f,std::abs(column)-44)/(.25f*columns-44);
+        const float direction = std::copysign(1.f,column);
+        joinX += wing*direction*std::max(0.f,endSpan-direction*joinX);
+        return span(z[i])*std::lerp(column/(.25f*columns),joinX/endSpan,smoothStep(16,join,z[i]));
+    };
+    auto height = [&](float x, int i) {
+        return surfaceBound(p.coastZ+z[i]*p.yawCos-x*p.yawSin,p.eyeX+x*p.yawCos+z[i]*p.yawSin);
+    };
+    const float right = (w.x-p.eyeX)*p.yawCos-w.z*p.yawSin;
+    return triangleBound(right,(forward-z[0])/(z[1]-z[0]),columns,position,height);
+}
+
 // Jitter within the middle half of each 128 m stretch. Adjacent sites are
 // at least 64 m apart, so at most one can occupy the 56 m viewing interval.
 void findArtifact(Parameters& p, ArtifactSparks& field, uint32_t seed, double seconds) {
@@ -423,14 +539,19 @@ Coast::Coast() {
     cb.ByteWidth = sizeof(Step);
     check(device->CreateBuffer(&cb,nullptr,&step),L"Create surf parameters");
 
-    // Both axes include their ends. Draw near rows first for early depth rejection.
-    static_assert((columns+1)*(rows+1) <= 65536);
+    // At the join, pairs of near cells share a far vertex. This leaves no
+    // T-junctions as the camera turns or the projected grid changes scale.
+    static_assert(columns%2 == 0 && farStart+(farColumns+1)*(farRows+1) <= 65536);
     std::vector<uint16_t> grid;
-    grid.reserve(columns*rows*6);
-    for (unsigned j = 1; j <= rows; ++j) {
-        for (unsigned i = 0; i < columns; ++i) {
-            const unsigned k = j*(columns+1)+i;
-            for (unsigned v : {k,k+1,k-columns-1,k-columns-1,k+1,k-columns})
+    grid.reserve(gridIndices);
+    for (unsigned j = 0; j < rows+farRows; ++j) {
+        const unsigned across = j < rows ? columns : farColumns;
+        const unsigned start = j < rows ? j*(columns+1) : farStart+(j-rows)*(farColumns+1);
+        const unsigned ratio = j == rows-1 ? 2 : 1;
+        for (unsigned i = 0; i < across; ++i) {
+            const unsigned a = start+i, b = start+across+1;
+            const unsigned c = b+i/ratio, d = b+(i+1)/ratio;
+            for (unsigned v : {c,d,a,a,d,a+1})
                 grid.push_back(static_cast<uint16_t>(v));
         }
     }
@@ -565,6 +686,11 @@ void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds
     ArtifactSparks sparks;
     findArtifact(p,sparks,seed,seconds);
     const int lights = state.wisps.advance(p.wisps,*state.vegetation,seconds,seed,p.coastZ,p.daylight);
+    for (int i = 0; i < lights; ++i) {
+        auto& w = p.wisps.lights[i];
+        const float floor = std::max(surfaceBound(p.coastZ+w.z,w.x),meshBound(p,w));
+        w.y = smoothMax(w.y,floor+WispFlight::minClearance,.12f);
+    }
     prepareGrove(*state.vegetation,seed,p.coastZ);
     p.pixelAngle = 1.08f/target.bounds().Height;
     context->UpdateSubresource(constants.Get(),0,nullptr,&p,0,0);
@@ -578,7 +704,7 @@ void Coast::draw(Surface& target, ViewState& state, float aspect, double seconds
     context->PSSetShaderResources(2,2,fields);
     context->VSSetShader(surface.Get(),nullptr,0);
     context->PSSetShader(shade.Get(),nullptr,0);
-    context->DrawIndexed(columns*rows*6,0,0);
+    context->DrawIndexed(gridIndices,0,0);
     ID3D11ShaderResourceView* empty[2]{};
     context->VSSetShaderResources(2,2,empty);
     context->PSSetShaderResources(2,2,empty);

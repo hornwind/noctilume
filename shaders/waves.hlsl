@@ -316,22 +316,78 @@ float4 smoothSurf(float2 cell) {
                 lerp(sampleSurf(float2(lo.x,hi.y)),sampleSurf(hi),right.x),right.y);
 }
 
+static const float joinDepth = 64;
+
+float halfSpan(float z) {
+    return 1.14*lens*aspect*(z*pitchCos + altitude*pitchSin + .35);
+}
+
+// Place the rows on a world lattice. Shift the window by whole 16 m blocks
+// (also continuous at the 8192 m wrap). In each finer band, merge the odd
+// rows into their neighbours before the next block can change resolution.
+float coastRow(uint row) {
+    float shift = 16*frac(coastZ/16);
+    // Let the last interval grow from zero instead of moving the horizon
+    // out by a whole cell whenever the window advances.
+    if (row >= 168) return min(1648,640+16*float(row-168)-shift);
+    float stepSize = row < 88 ? 2 : (row < 128 ? 4 : 8);
+    float end = 80*stepSize;
+    float last = row < 88 ? 88 : (row < 128 ? 128 : 168);
+    float along = end-(last-float(row))*stepSize-shift;
+    float merge = smoothstep(.75*end,end-16,along);
+    return along-(row&1u)*stepSize*merge;
+}
+
+// The central columns span world x = -40..70 m, covering the whole beach.
+// Extend the open sea and inland edges in camera space for wide views.
+float wingOffset(float column, float x, float z) {
+    float wing = saturate((abs(column)-44)/(.25*columns-44));
+    float side = sign(column);
+    return wing*side*max(0,halfSpan(z)-side*x);
+}
+
 Surface surfaceMain(uint id : SV_VertexID) {
     uint stride = uint(columns)+1;
-    float2 grid = float2(id%stride,id/stride)/float2(columns,rows);
-    // A logarithmic grid keeps most triangles in the nearest few wavelengths.
-    float z = gridStart*exp2(grid.y*log2(1050/gridStart));
-    float x = (2*grid.x-1)*1.14*lens*aspect*(z*pitchCos + altitude*pitchSin + .35);
-    float2 local = world(float2(x,z));
+    uint farStart = stride*uint(rows);
+    bool distant = id >= farStart;
+    uint index = distant ? id-farStart : id;
+    if (distant) stride = uint(columns)/2+1;
+    uint row = index/stride;
+    float column = float(index%stride)*(distant ? 1 : .5)-.25*columns;
+    float dx = 15+1.25*clamp(column,-44,44)-eyeX;
+    float x,z,lod;
+    float2 local;
+    [branch] if (distant) {
+        // Clamp the front of each world column to the shared camera plane.
+        // Rows behind it collapse onto the same vertex even on sharp turns.
+        float along = max(coastRow(row),(joinDepth-dx*yawSin)/yawCos);
+        local = float2(dx,along);
+        x = dx*yawCos-along*yawSin;
+        z = dx*yawSin+along*yawCos;
+        float extend = wingOffset(column,x,z);
+        x += extend;
+        local += world(float2(extend,0));
+        lod = 2 + smoothstep(120,144,along) + smoothstep(240,304,along)
+                + smoothstep(480,624,along);
+    } else {
+        // Keep the projected logarithmic mesh in the surf. Steer its outer
+        // rows towards the same rays as the first world row at the join.
+        float range = log2(joinDepth/gridStart);
+        z = gridStart*exp2(float(row)*range/rows);
+        float span = halfSpan(z);
+        float joinX = (dx-joinDepth*yawSin)/yawCos;
+        joinX += wingOffset(column,joinX,joinDepth);
+        float blend = smoothstep(16,joinDepth,z);
+        x = span*lerp(column/(.25*columns),joinX/halfSpan(joinDepth),blend);
+        local = world(float2(x,z));
+        float stepX = 2*span/columns;
+        float stepZ = z*.693147*range/rows;
+        lod = lerp(log2(max(stepX,stepZ)*2),2,blend);
+    }
     float2 uv = local+float2(eyeX,tileZ);
     float a = (coastZ+local.y)*(6.28318530718/8192.);
     float4 profile = coastline.SampleLevel(wrapLinear,(coastZ+local.y+.5)/8192,0);
     float exposure = profile.y;
-    // A row of the projected grid spans much more ground near the horizon.
-    // Filter terrain detail to that footprint before displacing the mesh.
-    float stepX = 2*1.14*lens*aspect*(z*pitchCos + altitude*pitchSin + .35)/columns;
-    float stepZ = z*.693147*log2(1050/gridStart)/rows;
-    float lod = log2(max(stepX,stepZ)*2);
     float4 cove = sea.SampleLevel(wrapLinear,uv/256 + seed,lod);
     float2 warp = (cove.ga-.5)*float2(5,8) + profile.zw*float2(4,6);
     float4 stone = sea.SampleLevel(wrapLinear,(uv+warp)/64 + seed,lod+2);

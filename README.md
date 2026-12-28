@@ -12,7 +12,9 @@ The built executable embeds its shaders and uses the static C++ runtime. It can 
 
 Run `build\Waves.exe` for a continuous flight along an uninhabited Pacific
 coral island. The camera descends to the surf, lifts gently over headlands
-and climbs over sandy coves.
+and climbs over sandy coves. The foreground grid follows the camera to
+resolve the surf. Beyond 64 metres, the grid follows the island so the
+distant beach keeps its shape as the camera rises.
 Patchy sand drifts rise a few centimetres above the dry beach. The wet
 sand near the surf is smoother. Pebbles and four kinds of shells dot the
 beach. Look for ribbed scallops, spiral moon snails, pointed augers and
@@ -41,8 +43,10 @@ weathered grip peeking through.
 
 Each seed gives the forest 4–12 wandering wisps. Each follows its own long,
 low path along the coast, weaving between trunks roughly 0.75–2.25 metres
-above the ground. When one darts away, a neighbour can give chase a moment
-later, tracing the bends in its path at a changing pace before peeling away.
+above the ground. As they cross ridges and sand drifts, the wisps and their
+light rise together to clear the terrain. When one darts away, a neighbour
+can give chase a moment later, tracing the bends in its path at a changing
+pace before peeling away.
 Some chases last nearly half a minute along the shore. The wisps may drift
 apart, join the same group or split up to follow different groups. Rarely,
 they slip deep into the forest and their glow fades behind the leaves.

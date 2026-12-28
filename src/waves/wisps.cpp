@@ -5,7 +5,7 @@ using flora::Point;
 using flora::Random;
 constexpr int hz = 15, maxAge = 82*hz;
 constexpr float dt = 1.f/hz;
-constexpr float low = .75f, high = 2.25f;
+constexpr float high = 2.25f;
 
 float squared(Point v) { return v.x*v.x+v.y*v.y; }
 
@@ -333,7 +333,7 @@ void WispFlight::move(int count, uint32_t seed, const Vegetation& grove) {
         f.cover += std::clamp(cover-f.cover,-dt*.26f,dt*.48f);
         const float floor = Coast::groundHeight(f.origin+f.position.y,f.position.x);
         const float target = floor+lift;
-        f.height = std::clamp(f.height+dt*std::clamp(target-f.height,-1.4f,1.4f),floor+low,floor+high);
+        f.height = std::clamp(f.height+dt*std::clamp(target-f.height,-1.4f,1.4f),floor+minClearance,floor+high);
     }
 }
 

@@ -17,6 +17,7 @@ struct WispField {
 static_assert(sizeof(WispField) == 480);
 
 struct WispFlight {
+    static constexpr float minClearance = .75f;
     int advance(WispField& field, Vegetation& grove, double seconds, uint32_t seed,
                 float along, float daylight);
 
